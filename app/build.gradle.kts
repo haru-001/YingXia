@@ -16,8 +16,14 @@ android {
         applicationId = "com.ggaag.filmbox"
         minSdk = 21
         targetSdk = 34
-        versionCode = 18
-        versionName = "4.2.0"
+        // 版本号：本地编译就是下面两个值；GitHub Actions 编译时自动带上构建序号，每次编译都不一样、只增不减：
+        //   versionName 4.2.0 → 4.2.<第几次构建>，versionCode 18 → 18 * 10000 + 构建序号
+        // 要升大版本就改这里的 18 / "4.2.0"（例如 19 / "4.3.0"），之后的编译号自动接着往上走。
+        val baseCode = 18
+        val baseName = "4.2.0"
+        val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = if (run != null) baseCode * 10000 + run else baseCode
+        versionName = if (run != null) baseName.substringBeforeLast('.') + "." + run else baseName
         vectorDrawables { useSupportLibrary = true }
         // 应用内更新默认查的 GitHub 仓库（用户/仓库）。GitHub Actions 里自动取当前仓库，本地编译可用 -PupdateRepo=用户/仓库 指定
         val repo = (project.findProperty("updateRepo") as String?) ?: System.getenv("GITHUB_REPOSITORY") ?: ""

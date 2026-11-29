@@ -463,7 +463,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             try {
                 val v = PlayQueue.vod
                 val a = dmArgs(i, item)
-                val bases = Danmaku.bases()
+                val bases = Danmaku.basesFor(key)
                 var lastErr: String? = null
                 for ((bi, base) in bases.withIndex()) {
                     Danmaku.cur = base

@@ -40,7 +40,7 @@ class DanmakuView(ctx: Context) : View(ctx) {
     override fun onDraw(c: Canvas) {
         super.onDraw(c)
         if (!Danmaku.enabled || data.isEmpty() || width == 0) { if (Danmaku.enabled && data.isNotEmpty()) postInvalidateOnAnimation(); return }
-        val t = position() + offsetMs
+        val t = position() - offsetMs          // offset 为正 = 弹幕延后出现
         // 拖动进度 / 倒退 / 跳得太远：清屏并重新定位
         if (cursor < 0 || t < lastT - 300 || t > lastT + 2500) { active.clear(); seekCursor(t - 200) }
         lastT = t

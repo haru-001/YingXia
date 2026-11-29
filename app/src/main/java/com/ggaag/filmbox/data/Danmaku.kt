@@ -62,14 +62,26 @@ object Danmaku {
     fun offset(key: String) = sp.getLong("dm_off_$key", 0)
     fun setOffset(key: String, v: Long) = sp.edit().putLong("dm_off_$key", v).apply()
 
-    /** 手动绑定：这部剧对应弹幕库里的哪部（animeId）+ 集数偏移 */
-    data class Bind(val animeId: Long, val title: String, val shift: Int)
+    /**
+     * 手动绑定：这部剧对应弹幕库里的哪部（animeId）+ 集数偏移 + 在哪个弹幕源上绑的。
+     * animeId 只在绑定时的那个源上有效，所以加载时会先去那个源（以前按「当前源」分开存，在备用源上绑的
+     * 会被主源的自动匹配抢先，绑定等于没生效）。
+     */
+    data class Bind(val animeId: Long, val title: String, val shift: Int, val base: String = "")
     fun bind(key: String): Bind? = runCatching {
-        sp.getString("dm_bind_${tag(key)}", null)?.let { JSONObject(it) }?.let { Bind(it.getLong("a"), it.optString("t"), it.optInt("s")) }
+        (sp.getString("dm_bind_$key", null) ?: sp.getString("dm_bind_${tag(key)}", null))
+            ?.let { JSONObject(it) }?.let { Bind(it.getLong("a"), it.optString("t"), it.optInt("s"), it.optString("b")) }
     }.getOrNull()
     fun setBind(key: String, b: Bind?) = sp.edit().apply {
-        if (b == null) remove("dm_bind_${tag(key)}") else putString("dm_bind_${tag(key)}", JSONObject().put("a", b.animeId).put("t", b.title).put("s", b.shift).toString())
+        remove("dm_bind_${tag(key)}")
+        if (b == null) remove("dm_bind_$key")
+        else putString("dm_bind_$key", JSONObject().put("a", b.animeId).put("t", b.title).put("s", b.shift).put("b", b.base.ifBlank { cur }).toString())
     }.apply()
+    /** 有绑定时把绑定所在的源排到最前 */
+    fun basesFor(key: String): List<String> {
+        val all = bases(); val b = bind(key)?.base?.trimEnd('/') ?: return all
+        return if (b in all) listOf(b) + (all - b) else all
+    }
 
     private val client by lazy { Net.client.newBuilder().callTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
     private suspend fun get(path: String): JSONObject = withContext(Dispatchers.IO) {
@@ -203,7 +215,7 @@ object Danmaku {
     suspend fun findEpisode(key: String, vodName: String, epTitle: String, epIndex: Int, isSeries: Boolean, rawFile: String? = null, year: Int? = null): Match? {
         val num = numberOf(epTitle, epIndex, isSeries, rawFile)
         val movie = num == null
-        bind(key)?.let { b -> fromAnime(b.animeId, b.title, num, b.shift, true, byIndex = true)?.let { return it } }
+        bind(key)?.takeIf { it.base.isBlank() || it.base.trimEnd('/') == cur }?.let { b -> fromAnime(b.animeId, b.title, num, b.shift, true, byIndex = true)?.let { return it } }
         val (name, season) = if (rawFile != null) {
             val base = rawFile.replace(Regex("""(?i)[ ._\-]*(S\d{1,2})?E[Pp]?\d{1,4}.*$|[ ._\-]*第\s*[0-9一二三四五六七八九十]+\s*[集话].*$"""), "")
                 .replace(Regex("""(?i)[._]((19|20)\d{2}|1080p|2160p|720p|4k|web-?dl|bluray|hdr|h\.?26[45]|x26[45]).*$"""), "").replace('.', ' ').replace('_', ' ').trim()
@@ -239,7 +251,16 @@ object Danmaku {
         return Match(m.optLong("animeId"), m.optString("animeTitle"), m.optLong("episodeId"), et.replace(Regex("""^【[^】]*】\s*"""), ""), -1, num, num == null || gotNum == num)
     }
 
+    /** 弹幕服务第一次请求某集时常常现去源站抓，先返回 0 条；空的话隔一会再要，最多 3 次 */
     suspend fun comments(episodeId: Long): List<Dm> {
+        repeat(2) {
+            parseComments(episodeId).takeIf { it.isNotEmpty() }?.let { return it }
+            kotlinx.coroutines.delay(1500)
+        }
+        return parseComments(episodeId)
+    }
+
+    private suspend fun parseComments(episodeId: Long): List<Dm> {
         val a = get("/api/v2/comment/$episodeId?format=json").optJSONArray("comments") ?: return emptyList()
         val out = ArrayList<Dm>(a.length())
         for (k in 0 until a.length()) {

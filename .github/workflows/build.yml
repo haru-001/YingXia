@@ -1,8 +1,8 @@
 # 影匣自动构建：跑单元测试，出 arm64 / armv7 两个 APK，并自动发布到 Releases。
 #
 # 什么时候发布 Release：
-#   - 推送到 main / master，或在 Actions 页面点「Run workflow」：按 app/build.gradle.kts 里的 versionName 建 tag v<版本>，
-#     发布（或更新）同名 Release。同一版本号重复推送只会覆盖那个 Release 里的 APK。
+#   - 推送到 main / master，或在 Actions 页面点「Run workflow」：版本号自动 = baseName 前两段 + 构建序号（4.2.0 → 4.2.37），
+#     建 tag v4.2.37 发布 Release。每次编译都是新版本，App 在线升级能检查到。
 #   - 自己推 v* tag：发布那个 tag 的 Release。
 #   - pull_request 只编译不发布。
 # 发布 Release 必须配正式签名（否则 App 在线升级会因签名不一致拒绝安装），在 Settings → Secrets and variables → Actions 里设置：
@@ -61,7 +61,9 @@ jobs:
         id: ver
         run: |
           mkdir dist
-          V=$(grep versionName app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          # 和 app/build.gradle.kts 的算法一致：baseName 去掉最后一段 + 构建序号
+          BASE=$(grep 'val baseName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          V="${BASE%.*}.${GITHUB_RUN_NUMBER}"
           echo "v=$V" >> "$GITHUB_OUTPUT"
           for f in $(find app/build/outputs/apk -path '*release*' -name '*.apk'); do
             n=$(basename "$f" .apk | sed 's/^app-//; s/-release.*$//; s/arm64-v8a/arm64/; s/armeabi-v7a/armv7/')
