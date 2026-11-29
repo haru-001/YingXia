@@ -157,6 +157,9 @@ class ExoEngine(private val ctx: Context) : Engine {
 
     override fun load(spec: MediaSpec, startMs: Long) {
         this.spec = spec; reported = false; videoDesc = ""
+        // 本地 / 加密视频：拖进度直接跳到最近的关键帧，不再从关键帧一路解码到目标位置（4K、长 GOP 的片子拖动快很多）
+        val local = spec.isVault || spec.uri.startsWith("file:") || spec.uri.startsWith("content:") || spec.uri.startsWith("/")
+        player.setSeekParameters(if (local) androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC else androidx.media3.exoplayer.SeekParameters.DEFAULT)
         player.setMediaSource(buildSource(spec), startMs.coerceAtLeast(0))
         player.prepare(); player.playWhenReady = true
     }

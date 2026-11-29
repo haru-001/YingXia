@@ -111,33 +111,46 @@ object SealV2 {
         File(file.path + ".jr").delete()   // 4.1 及以前留下的日志，没用了
     }
 
-    /** 播放用：任意位置读，只解密加密过的块 */
+    /**
+     * 播放用：任意位置读。按 1MB 整块读进来（只解密被加密的那几块），缓存最近 4 块。
+     * 播放器探测格式时会反复读文件头、MP4 还要跳到文件尾读索引，这些都直接命中缓存；
+     * 顺序播放时每 1MB 才有一次磁盘读取，和直接读明文文件一样快。
+     */
     class Reader(file: File, private val k: ByteArray) : VReader {
         private val raf = RandomAccessFile(file, "r")
         private val f = readFooter(raf) ?: run { raf.close(); error("不是 FBV2") }
         override val length get() = f.plainLen
-        private var cipher: KStream? = null
-        private var cipherPos = -1L
+        private class Slot(val c: Long, val data: ByteArray, val n: Int)
+        private val cache = ArrayDeque<Slot>(4)
+        private val spare = ArrayDeque<ByteArray>(4)
+
+        private fun chunk(c: Long): Slot {
+            cache.firstOrNull { it.c == c }?.let { s -> cache.remove(s); cache.addFirst(s); return s }
+            val buf = spare.removeFirstOrNull() ?: ByteArray(CHUNK)
+            val pos = c * CHUNK
+            val n = minOf(CHUNK.toLong(), f.plainLen - pos).toInt()
+            raf.seek(pos); raf.readFully(buf, 0, n)
+            if (isEnc(c, f)) stream(f.alg, k, f.iv, pos).xor(buf, 0, n)
+            val s = Slot(c, buf, n)
+            cache.addFirst(s)
+            while (cache.size > 4) spare.addLast(cache.removeLast().data)
+            return s
+        }
 
         override fun read(pos: Long, b: ByteArray, off: Int, len: Int): Int {
-            if (pos >= f.plainLen) return -1
-            raf.seek(pos)
-            val got = raf.read(b, off, minOf(len.toLong(), f.plainLen - pos).toInt())
-            if (got <= 0) return -1
-            var p = pos; var o = off; val end = pos + got
-            while (p < end) {
-                val c = p / CHUNK
-                val m = (minOf(end, (c + 1) * CHUNK) - p).toInt()
-                if (isEnc(c, f)) {
-                    if (cipher == null || cipherPos != p) cipher = stream(f.alg, k, f.iv, p)
-                    cipher!!.xor(b, o, m)
-                    cipherPos = p + m
-                }
-                p += m; o += m
+            if (pos >= f.plainLen || len <= 0) return if (len <= 0) 0 else -1
+            val want = minOf(len.toLong(), f.plainLen - pos).toInt()
+            var p = pos; var o = off; var left = want
+            while (left > 0) {
+                val s = chunk(p / CHUNK)
+                val inChunk = (p - s.c * CHUNK).toInt()
+                val m = minOf(left, s.n - inChunk); if (m <= 0) break
+                System.arraycopy(s.data, inChunk, b, o, m)
+                p += m; o += m; left -= m
             }
-            return got
+            return want - left
         }
-        override fun close() = raf.close()
+        override fun close() { cache.clear(); spare.clear(); raf.close() }
     }
 }
 

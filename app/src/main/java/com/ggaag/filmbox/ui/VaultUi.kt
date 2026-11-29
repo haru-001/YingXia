@@ -118,3 +118,41 @@ fun AllFilesBanner(modifier: Modifier = Modifier) {
         TextButton(onClick = { hidden = true; com.ggaag.filmbox.data.Store.allFilesBannerHidden = true }) { Text("不用", color = C.Dim, fontSize = 12.sp) }
     }
 }
+
+/**
+ * 加密前检查「所有文件访问」（Android 11+）。有了它导入只改名不复制，几 GB 也是一瞬间；
+ * 没有就弹窗：去开启（回来后自动继续）或这次先用复制模式。返回 gate(action)。
+ */
+@Composable
+fun rememberAllFilesGate(): ((() -> Unit) -> Unit) {
+    val ctx = LocalContext.current
+    var ask by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var waiting by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) waiting?.let { a ->
+                waiting = null; Vault.holdLock = false
+                if (android.os.Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) a() else ask = a
+            }
+        }
+        owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    ask?.let { a ->
+        AlertDialog(onDismissRequest = { ask = null }, containerColor = C.Surface,
+            title = { Text("开启「所有文件访问」", color = C.Text) },
+            text = { Text("开启后加密只是原地改名，几 GB 的视频也是一瞬间，还原也一样，不占额外空间。\n\n不开的话只能把整个视频复制一份再加密，大文件要等很久。", color = C.Sub, fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    ask = null; waiting = a; Vault.holdLock = true
+                    val pkg = android.net.Uri.parse("package:" + ctx.packageName)
+                    runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg)) }
+                        .onFailure { runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
+                }) { Text("去开启", color = C.Accent) }
+            },
+            dismissButton = { TextButton(onClick = { ask = null; a() }) { Text("这次先复制", color = C.Sub) } })
+    }
+    return { action ->
+        if (android.os.Build.VERSION.SDK_INT >= 30 && !android.os.Environment.isExternalStorageManager()) ask = action else action()
+    }
+}

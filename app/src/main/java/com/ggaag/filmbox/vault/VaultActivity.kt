@@ -102,6 +102,7 @@ private fun VaultScreen(onClose: () -> Unit) {
     pendingRestoreAfterPerm = { pendingRestore?.let { l -> pendingRestore = null; restore(l) } }
     var confirmRestore by remember { mutableStateOf<List<VaultItem>?>(null) }
 
+    val gate = rememberAllFilesGate()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) { Vault.holdLock = false; return@rememberLauncherForActivityResult }
         scope.launch {
@@ -159,7 +160,7 @@ private fun VaultScreen(onClose: () -> Unit) {
                             ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
                         }, onLongClick = { if (!selecting) { selecting = true; selected = setOf(v.id) } else selected = selected + v.id })) {
                             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp)).background(C.Card)) {
-                                val bmp by produceState<android.graphics.Bitmap?>(null, v.id) { value = withContext(Dispatchers.IO) { Vault.thumb(v.id) } }
+                                val bmp by produceState<android.graphics.Bitmap?>(null, v.id, v.added) { value = withContext(Dispatchers.IO) { Vault.thumb(v.id) } }
                                 bmp?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                                 Text(fmt(v.duration), color = Color.White, fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
                                     .clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp, vertical = 1.dp))
@@ -184,7 +185,7 @@ private fun VaultScreen(onClose: () -> Unit) {
                 OutlinedButton(onClick = { confirmDeleteMany = sel }, enabled = sel.isNotEmpty(), modifier = Modifier.weight(1f)) {
                     Text("永久删除", color = MaterialTheme.colorScheme.error)
                 }
-            } else ExtendedFloatingActionButton(onClick = { Vault.holdLock = true; pick.launch(arrayOf("video/*")) }, containerColor = C.Accent, contentColor = Color.White,
+            } else ExtendedFloatingActionButton(onClick = { gate { Vault.holdLock = true; pick.launch(arrayOf("video/*")) } }, containerColor = C.Accent, contentColor = Color.White,
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(18.dp), icon = { Icon(Icons.Default.Add, null) }, text = { Text("导入视频") })
         }
     }

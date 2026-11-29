@@ -47,14 +47,16 @@ data class VaultItem(
     val orig: String = "",   // 原来所在文件夹（相对存储根目录），解密时还原回去
     val full: Boolean = true, // false = 快速加密（只加密了头尾和抽样块），后台补全后变 true
     val src: String = "",     // 移入过程中的原始路径（崩溃恢复用），完成后清空
+    val path: String = "",    // 加密文件的绝对路径（4.2 起记录；SD 卡、下载目录里的文件就在原分区原地改名，不在默认库目录）
+    val od: String = "",      // 原文件所在文件夹的绝对路径（4.2 起记录），还原时直接改名回这里
 ) {
     fun toJson() = JSONObject().apply {
         put("id", id); put("name", name); put("size", size); put("dur", duration); put("t", added); put("vr", vrMode); put("o", orig)
-        put("full", full); if (src.isNotEmpty()) put("src", src)
+        put("full", full); if (src.isNotEmpty()) put("src", src); if (path.isNotEmpty()) put("p", path); if (od.isNotEmpty()) put("od", od)
     }
     companion object {
         fun fromJson(o: JSONObject) = VaultItem(o.getString("id"), o.optString("name"), o.optLong("size"), o.optLong("dur"), o.optLong("t"),
-            o.optString("vr"), o.optString("o"), o.optBoolean("full", true), o.optString("src"))
+            o.optString("vr"), o.optString("o"), o.optBoolean("full", true), o.optString("src"), o.optString("p"), o.optString("od"))
     }
 }
 
@@ -101,13 +103,25 @@ object Vault {
     /** 共享存储上的库目录（和相册同一分区，搬入只需改名） */
     val extDir: File get() = File(extRoot, ".FilmBoxVault")
 
-    private fun ensureExtDir(): File? = runCatching {
-        extDir.apply { mkdirs(); File(this, ".nomedia").let { if (!it.exists()) it.createNewFile() } }.takeIf { it.isDirectory && it.canWrite() }
+    private fun ensureExtDir(): File? = vaultDirOn(extRoot)
+
+    /** 某个存储卷根目录下的库目录（/storage/xxxx/.FilmBoxVault），建不了返回 null */
+    private fun vaultDirOn(root: File): File? = runCatching {
+        File(root, ".FilmBoxVault").apply { mkdirs(); File(this, ".nomedia").let { if (!it.exists()) it.createNewFile() } }.takeIf { it.isDirectory && it.canWrite() }
     }.getOrNull()
+
+    /** 所有存储卷的根目录：内置存储 + SD 卡 / U 盘 */
+    private fun volumeRoots(): List<File> = (listOf(extRoot) + runCatching { appCtx.getExternalFilesDirs(null).filterNotNull().map { File(it.absolutePath.substringBefore("/Android/data/")) } }.getOrDefault(emptyList()))
+        .distinctBy { it.absolutePath }
+    private fun under(f: File, d: File) = f.absolutePath.startsWith(d.absolutePath.trimEnd('/') + "/")
+    private fun volumeRoot(f: File): File? = volumeRoots().firstOrNull { under(f, it) }
+    /** 本 App 自己的外部目录（下载目录在这里），不用任何权限就能改名 */
+    private fun ownDir(f: File): Boolean = runCatching { appCtx.getExternalFilesDirs(null).filterNotNull().any { under(f, File(it.absolutePath.substringBefore("/files"))) } }.getOrDefault(false)
 
     private val metaFile get() = File(dir, "meta.json")
     private val indexFile get() = File(dir, "index.enc")
     fun file(id: String): File {
+        _items.value.firstOrNull { it.id == id }?.path?.takeIf { it.isNotEmpty() }?.let { return File(it) }
         val e = File(extDir, "$id.vbx")
         if (runCatching { e.exists() }.getOrDefault(false)) return e
         return File(dir, "$id.vbx")
@@ -287,10 +301,13 @@ object Vault {
         } ?: "video_${System.currentTimeMillis()}.mp4"
     }
 
-    private fun probe(uri: Uri): Pair<Long, ByteArray?> {
+    private fun probe(uri: Uri): Pair<Long, ByteArray?> =
+        probeWith { r -> if (uri.scheme == "file") r.setDataSource(uri.path) else r.setDataSource(appCtx, uri) }
+
+    private fun probeWith(src: (MediaMetadataRetriever) -> Unit): Pair<Long, ByteArray?> {
         val r = MediaMetadataRetriever()
         return try {
-            if (uri.scheme == "file") r.setDataSource(uri.path) else r.setDataSource(appCtx, uri)
+            src(r)
             val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val at = minOf(dur * 1000 / 10, 10_000_000L)
             // Android 8.1+ 直接让解码器出 480 宽的小图，比先解整帧 4K 再缩放快很多
@@ -310,18 +327,19 @@ object Vault {
         else appCtx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
     }.getOrDefault(-1L)
 
-    /** 能直接按路径改名的源文件路径（同一分区、有写权限）；不行返回 null */
+    /** 能直接按路径改名的源文件路径；不行（没权限、是别的 App 提供的内容）返回 null */
     private fun movablePath(uri: Uri): String? = runCatching {
-        if (!MediaOps.canWriteAnywhere(appCtx)) return@runCatching null
         val p = when {
             uri.scheme == "file" -> uri.path
-            uri.authority == "com.android.externalstorage.documents" ->
-                DocumentsContract.getDocumentId(uri).takeIf { it.startsWith("primary:") }?.let { File(extRoot, it.removePrefix("primary:")).path }
+            uri.authority == "com.android.externalstorage.documents" -> DocumentsContract.getDocumentId(uri).let { id ->
+                val vol = id.substringBefore(':'); val rel = id.substringAfter(':', "")
+                if (vol == "primary") File(extRoot, rel).path else File("/storage/$vol", rel).path
+            }
             else -> MediaOps.pathOf(appCtx, uri)
         } ?: return@runCatching null
         val f = File(p)
-        val root = extRoot.absolutePath.trimEnd('/') + "/"
-        if (!f.isFile || !f.absolutePath.startsWith(root) || f.absolutePath.startsWith(extDir.absolutePath)) return@runCatching null
+        if (!f.isFile || under(f, dir) || f.absolutePath.contains("/.FilmBoxVault/")) return@runCatching null
+        if (!ownDir(f) && (!MediaOps.canWriteAnywhere(appCtx) || volumeRoot(f) == null)) return@runCatching null
         if (f.parentFile?.canWrite() != true) return@runCatching null
         f.absolutePath
     }.getOrNull()
@@ -362,32 +380,35 @@ object Vault {
         val id = UUID.randomUUID().toString().replace("-", "")
         val name = displayName ?: queryName(uri)
         val orig = if (deleteSourceFile != null) "Movies/影匣/" else MediaOps.origDir(appCtx, uri)
-        val (dur, thumb) = probe(uri)   // 搬走之前先取时长和封面
-        thumb?.let { t -> runCatching { encryptStream(t.inputStream(), thumbFile(id), k) {} } }
 
-        // ---- 快速通道：同分区改名 + 原地快速加密
+        // ---- 快速通道：只改名不复制。优先搬进同一存储卷的 .FilmBoxVault；改名失败（下载目录等不同挂载点）就在原文件夹里改成隐藏的 .<id>.vbx
+        //      然后原地只加密头尾和抽样块。封面、时长等加密完再从加密文件里后台取，不耽误。
         val path = movablePath(uri)
-        val ext = if (path != null) ensureExtDir() else null
-        if (path != null && ext != null) {
-            val src = File(path); val dst = File(ext, "$id.vbx")
-            val pending = VaultItem(id, name, src.length(), dur, System.currentTimeMillis(), orig = orig, full = false, src = path)
-            updateItems { listOf(pending) + it }
-            if (src.renameTo(dst)) {
+        if (path != null) {
+            val src = File(path)
+            val cands = listOfNotNull(volumeRoot(src)?.let { vaultDirOn(it) }?.let { File(it, "$id.vbx") }, src.parentFile?.let { File(it, ".$id.vbx") })
+            for (dst in cands) {
+                val pending = VaultItem(id, name, src.length(), 0, System.currentTimeMillis(), orig = orig, full = true, src = path,
+                    path = dst.absolutePath, od = if (deleteSourceFile != null) "" else src.parent ?: "")
+                updateItems { listOf(pending) + it }
+                if (!src.renameTo(dst)) { updateItems { l -> l.filter { it.id != id } }; continue }
                 try {
                     SealV2.seal(dst, k)
                 } catch (e: Exception) {
                     runCatching { SealV2.unseal(dst, k); dst.renameTo(src) }
-                    updateItems { l -> l.filter { it.id != id } }; thumbFile(id).delete()
+                    updateItems { l -> l.filter { it.id != id } }
                     throw e
                 }
                 progress(1f)
-                MediaScannerConnection.scanFile(appCtx, arrayOf(path, dst.path), null, null)
-                val item = pending.copy(src = "", full = true)
+                MediaScannerConnection.scanFile(appCtx, arrayOf(path), null, null)
+                val item = pending.copy(src = "")
                 updateItems { l -> l.map { if (it.id == id) item else it } }
+                thumbLater(id, k)
                 return@withContext item to true
             }
-            updateItems { l -> l.filter { it.id != id } } // 改名失败（跨挂载点等）→ 走复制
         }
+        val (dur, thumb) = probe(uri)   // 复制通道：原文件还在，直接取
+        thumb?.let { t -> runCatching { encryptStream(t.inputStream(), thumbFile(id), k) {} } }
 
         // ---- 复制通道（跨分区 / 没有所有文件权限）：原样复制进库，再和快速通道一样只加密头尾和抽样块
         val total = sizeOf(uri)
@@ -398,10 +419,32 @@ object Vault {
             input.use { inp -> FileOutputStream(out).use { os -> pump(inp, os, { _, n -> n }) { n -> if (total > 0) progress(n.toFloat() / total * 0.98f) } } }
             SealV2.seal(out, k)
         } catch (e: Exception) { out.delete(); thumbFile(id).delete(); throw e }
-        val item = VaultItem(id, name, out.length() - SealV2.FOOTER, dur, System.currentTimeMillis(), orig = orig, full = true)
+        val item = VaultItem(id, name, out.length() - SealV2.FOOTER, dur, System.currentTimeMillis(), orig = orig, full = true, path = out.absolutePath)
         updateItems { listOf(item) + it }
         deleteSourceFile?.delete()
         item to false
+    }
+
+    /** 从加密文件里取时长和封面（边读边解密，Android 6+），后台做，导入本身不用等 */
+    private val thumbPool = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun thumbLater(id: String, k: ByteArray) {
+        if (android.os.Build.VERSION.SDK_INT < 23) return
+        val kk = k.copyOf()
+        thumbPool.execute {
+            runCatching {
+                val r = openReader(id, kk)
+                val (dur, jpg) = r.use { rd ->
+                    probeWith { mmr -> mmr.setDataSource(object : android.media.MediaDataSource() {
+                        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int) = if (size == 0) 0 else rd.read(position, buffer, offset, size)
+                        override fun getSize() = rd.length
+                        override fun close() {}
+                    }) }
+                }
+                jpg?.let { runCatching { encryptStream(it.inputStream(), thumbFile(id), kk) {} } }
+                if (dur > 0 || jpg != null) updateItems { l -> l.map { if (it.id == id) it.copy(duration = if (dur > 0) dur else it.duration, added = it.added + 1) else it } }
+            }
+            kk.fill(0)
+        }
     }
 
     fun delete(item: VaultItem) {
@@ -422,13 +465,18 @@ object Vault {
         return runCatching { ReaderStream(V1Reader(f, k)).use { BitmapFactory.decodeStream(it) } }.getOrNull()?.also { thumbCache.put(id, it) }
     }
 
-    private fun uniqueTarget(dirRel: String, name: String): Pair<File, String> {
-        var rel = dirRel.trim('/').let { if (it.isEmpty()) "Movies/影匣/" else "$it/" }
-        var d = File(extRoot, rel)
-        if (!d.exists() && !d.mkdirs()) { rel = "Movies/影匣/"; d = File(extRoot, rel); d.mkdirs() }
+    private fun uniqueIn(d: File, name: String): File {
         var f = File(d, name); var i = 1
         val base = name.substringBeforeLast('.'); val ext = name.substringAfterLast('.', "")
         while (f.exists()) { f = File(d, "$base ($i)" + if (ext.isNotEmpty()) ".$ext" else ""); i++ }
+        return f
+    }
+
+    private fun uniqueTarget(dirRel: String, name: String, root: File = extRoot): Pair<File, String> {
+        var rel = dirRel.trim('/').let { if (it.isEmpty()) "Movies/影匣/" else "$it/" }
+        var d = File(root, rel)
+        if (!d.exists() && !d.mkdirs()) { rel = "Movies/影匣/"; d = File(root, rel); d.mkdirs() }
+        val f = uniqueIn(d, name)
         return f to rel + f.name
     }
 
@@ -437,10 +485,13 @@ object Vault {
         val k = key ?: error("加密库未解锁")
         val f = file(item.id)
         val v2 = SealV2.isV2(f)
-        // 快速通道：库目录在共享存储上 → 原地解密 + 改名回去
-        if (v2 && f.parentFile?.absolutePath == extDir.absolutePath && MediaOps.canWriteAnywhere(appCtx)) {
+        // 快速通道：加密文件在共享存储上（不在 App 私有目录）→ 原地解密 + 改名回原文件夹，不复制
+        val inShared = !under(f, dir)
+        if (v2 && inShared && (MediaOps.canWriteAnywhere(appCtx) || ownDir(f)) && f.parentFile?.canWrite() == true) {
             SealV2.unseal(f, k)
-            val (target, rel) = uniqueTarget(item.orig, item.name)
+            val back = item.od.takeIf { it.isNotEmpty() }?.let { File(it) }?.takeIf { d -> (d.isDirectory || d.mkdirs()) && volumeRoot(d) == volumeRoot(f) }
+            val (target, rel) = if (back != null) uniqueIn(back, item.name).let { t -> t to (volumeRoot(t)?.let { r -> t.absolutePath.removePrefix(r.absolutePath).trimStart('/') } ?: t.absolutePath) }
+                else uniqueTarget(item.orig, item.name, volumeRoot(f) ?: extRoot)
             if (f.renameTo(target)) {
                 MediaScannerConnection.scanFile(appCtx, arrayOf(target.absolutePath), arrayOf(MediaOps.mimeOf(item.name)), null)
                 thumbFile(item.id).delete(); thumbCache.remove(item.id)
@@ -493,7 +544,7 @@ object Vault {
                 if (!f.exists()) { changed = true; thumbFile(it.id).delete(); return@mapNotNull null }
                 it = it.copy(src = ""); changed = true
             }
-            if (f.exists() && f.parentFile?.absolutePath == extDir.absolutePath) {
+            if (f.exists() && !under(f, dir)) {
                 val k = key ?: return
                 val ft = SealV2.footerOf(f)
                 if (ft == null || ft.state != 2) runCatching { SealV2.seal(f, k) }

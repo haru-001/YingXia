@@ -171,7 +171,8 @@ private fun LocalVideos() {
             if (r.toDelete.isNotEmpty()) deleter(r.toDelete) else videos = queryVideos(ctx)
         }
     }
-    fun requestImport(list: List<LocalVideo>) { if (unlocked) doImport(list) else pendingImport = list }
+    val gate = rememberAllFilesGate()
+    fun requestImport(list: List<LocalVideo>) = gate { if (Vault.unlocked.value) doImport(list) else pendingImport = list }
     LaunchedEffect(unlocked) { if (unlocked) pendingImport?.let { pendingImport = null; doImport(it) } }
 
     if (!granted) {
