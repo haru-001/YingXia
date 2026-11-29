@@ -81,6 +81,21 @@ object Vault {
     private lateinit var dir: File
     private lateinit var appCtx: Context
     @Volatile private var key: ByteArray? = null
+    /**
+     * 加密用的主密钥（DEK）在本机 App 私有目录里也存一份：加密视频、写列表不需要先打开私密空间，
+     * 在本地视频、下载里点「加密隐藏」直接就加密了。密码只管「看」：浏览列表、播放、还原要先解锁。
+     */
+    @Volatile private var dek: ByteArray? = null
+    private val dekFile get() = File(dir, "dek.bin")
+    private fun saveDek(k: ByteArray) { val t = File(dir, "dek.tmp"); t.writeBytes(k); t.renameTo(dekFile); dek = k }
+    /** 现在能不能直接加密（不用解锁） */
+    fun canSeal() = key != null || dek != null || !isSetUp()
+    private fun sealKey(): ByteArray = key ?: dek ?: synchronized(this) {
+        dek ?: run {
+            check(!isSetUp()) { "升级后需要先打开一次私密空间（输一次密码），之后加密就不用再解锁了" }
+            ByteArray(32).also { SecureRandom().nextBytes(it); saveDek(it) }
+        }
+    }
 
     private val _items = MutableStateFlow<List<VaultItem>>(emptyList())
     val items: StateFlow<List<VaultItem>> = _items
@@ -96,6 +111,8 @@ object Vault {
         appCtx = ctx.applicationContext
         dir = File(ctx.filesDir, "vault").apply { mkdirs() }
         File(dir, "thumbs").mkdirs()
+        dek = runCatching { dekFile.readBytes().takeIf { it.size == 32 } }.getOrNull()
+        loadIndex()
     }
 
     @Suppress("DEPRECATION")
@@ -177,9 +194,10 @@ object Vault {
 
     suspend fun setUp(pwd: String) = withContext(Dispatchers.Default) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val dek = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        writeMeta(salt, derive(pwd, salt), dek)
-        key = dek; _items.value = emptyList(); saveIndex(); _unlocked.value = true
+        // 没设密码前就加密过视频的话，沿用那把密钥，之前加密的视频照常能看
+        val d = dek ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
+        writeMeta(salt, derive(pwd, salt), d)
+        saveDek(d); key = d; loadIndex(); saveIndex(); _unlocked.value = true
     }
 
     suspend fun unlock(pwd: String): Boolean = withContext(Dispatchers.Default) {
@@ -198,6 +216,7 @@ object Vault {
     }
 
     private fun onUnlocked(k: ByteArray) {
+        if (dek == null) saveDek(k)        // 旧版用户第一次解锁：把密钥存一份，以后加密不用再解锁
         key = k; loadIndex(); _unlocked.value = true
         Thread { runCatching { recoverAll() } }.start()
     }
@@ -212,10 +231,11 @@ object Vault {
         true
     }
 
-    fun lock() { key = null; _unlocked.value = false; _items.value = emptyList(); thumbCache.evictAll() }
+    /** 上锁：只是不能再看/播放/还原；列表留在内存里，方便上锁状态下继续加密新视频（界面只在解锁后才显示列表） */
+    fun lock() { key = null; _unlocked.value = false; thumbCache.evictAll() }
 
     private fun loadIndex() {
-        val k = key ?: return
+        val k = key ?: dek ?: return
         _items.value = if (!indexFile.exists()) emptyList() else runCatching {
             val a = JSONArray(String(gcmDec(k, indexFile.readBytes())))
             (0 until a.length()).map { VaultItem.fromJson(a.getJSONObject(it)) }
@@ -224,7 +244,7 @@ object Vault {
 
     private val indexLock = Any()
     private fun saveIndex() {
-        val k = key ?: return
+        val k = key ?: dek ?: return
         synchronized(indexLock) {
             val a = JSONArray().apply { _items.value.forEach { put(it.toJson()) } }
             val tmp = File(dir, "index.tmp"); tmp.writeBytes(gcmEnc(k, a.toString().toByteArray())); tmp.renameTo(indexFile)
@@ -376,7 +396,7 @@ object Vault {
 
     /** 返回 (条目, 是否是改名搬入的) */
     private suspend fun importOne(uri: Uri, displayName: String?, deleteSourceFile: File?, progress: (Float) -> Unit): Pair<VaultItem, Boolean> = withContext(Dispatchers.IO) {
-        val k = key ?: error("加密库未解锁")
+        val k = sealKey()
         val id = UUID.randomUUID().toString().replace("-", "")
         val name = displayName ?: queryName(uri)
         val orig = if (deleteSourceFile != null) "Movies/影匣/" else MediaOps.origDir(appCtx, uri)

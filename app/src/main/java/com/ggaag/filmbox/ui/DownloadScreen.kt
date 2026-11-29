@@ -172,7 +172,7 @@ fun DownloadScreen(nav: NavHostController) {
             title = { Text(t.title, color = C.Text, fontSize = 16.sp) },
             text = {
                 Column {
-                    if (t.status == DlStatus.DONE) MenuRow(Icons.Default.Lock, "加密隐藏到私密空间") { menuFor = null; if (unlocked) moveToVault(t) else pendingVault = t }
+                    if (t.status == DlStatus.DONE) MenuRow(Icons.Default.Lock, "加密隐藏到私密空间") { menuFor = null; if (Vault.canSeal()) moveToVault(t) else pendingVault = t }
                     if (t.status == DlStatus.DONE) MenuRow(Icons.Default.PlayArrow, "直接播放") { menuFor = null; playTask(t) }
                     MenuRow(Icons.Default.PlaylistAdd, "选集 / 继续下载其他集") { val g = groups.firstOrNull { gg -> gg.any { it.id == t.id } } ?: listOf(t); menuFor = null; picker = g to t }
                     MenuRow(Icons.Default.Delete, "删除任务和文件") { menuFor = null; Downloads.remove(t.id) }

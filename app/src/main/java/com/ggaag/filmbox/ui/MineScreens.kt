@@ -66,11 +66,9 @@ fun MineScreen(nav: NavHostController) {
         }
         Spacer(Modifier.height(16.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
-            MineRow(Icons.Default.Dns, "片源管理", "添加 / 导入 MacCMS 接口") { nav.navigate(Routes.SOURCES) }
-            MineRow(Icons.Default.Storefront, "源库", "订阅资源站清单，测速后一键加入") { nav.navigate(Routes.HUB) }
-            MineRow(Icons.Default.History, "观看记录") { nav.navigate(Routes.HISTORY) }
-            MineRow(Icons.Default.Favorite, "我的收藏") { nav.navigate(Routes.FAVS) }
-            MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间") { nav.navigate(Routes.SETTINGS) }
+            // 观看记录 / 收藏 / 下载 / 片源管理 已经在上面的数字栏里，这里不重复
+            MineRow(Icons.Default.Storefront, "源库", "订阅资源站或 TVBox 配置，测速后一键加入") { nav.navigate(Routes.HUB) }
+            MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间、主题、备份、更新") { nav.navigate(Routes.SETTINGS) }
             if (Store.vaultEntryVisible) { val ctx = LocalContext.current; MineRow(Icons.Default.Lock, "私密空间") { com.ggaag.filmbox.vault.VaultActivity.open(ctx) } }
         }
         Spacer(Modifier.height(20.dp))
@@ -312,6 +310,13 @@ fun SettingsScreen(nav: NavHostController) {
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             var wifi by remember { mutableStateOf(Store.dlWifiOnly) }
             var mp4 by remember { mutableStateOf(Store.hlsToMp4) }
+            var toVault by remember { mutableStateOf(Store.dlToVault) }
+            MineRow(Icons.Default.Lock, "下载完自动移入私密空间", "下载完成就加密隐藏，不用先打开私密空间", trailing = { Switch(toVault, { toVault = it; Store.dlToVault = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { toVault = !toVault; Store.dlToVault = toVault }
+            MineRow(Icons.Default.Wifi, "仅 Wi-Fi 下载", "用流量时自动暂停，连上 Wi-Fi 自动继续", trailing = { Switch(wifi, { wifi = it; Store.dlWifiOnly = it; Downloads.recheck() }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { wifi = !wifi; Store.dlWifiOnly = wifi; Downloads.recheck() }
+            MineRow(Icons.Default.Movie, "M3U8 下载完转成 MP4", "只换封装不重编码，拖动更准、体积更小", trailing = { Switch(mp4, { mp4 = it; Store.hlsToMp4 = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { mp4 = !mp4; Store.hlsToMp4 = mp4 }
+        }
+        Text("片源与网络", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             var parseN by remember { mutableIntStateOf(Store.parses().size) }
             MineRow(Icons.Default.Link, "解析接口：$parseN 个", if (parseN == 0) "在源库订阅里填 TVBox 配置地址会自动导入，用于腾讯/爱奇艺等需要解析的线路" else "来自 TVBox 配置，点击清空（播放器「更多」里可按线路单独选）") {
                 if (parseN > 0) { Store.saveParses(emptyList()); parseN = 0; android.widget.Toast.makeText(ctx, "已清空解析接口", android.widget.Toast.LENGTH_SHORT).show() }
@@ -321,19 +326,15 @@ fun SettingsScreen(nav: NavHostController) {
                 if (ruleN > 0) { Store.adRulesJson = ""; ruleN = 0 }
             }
             var crashN by remember { mutableIntStateOf(com.ggaag.filmbox.data.CrashLog.list().size) }
-            if (crashN > 0) MineRow(Icons.Default.BugReport, "崩溃日志（$crashN 份）", "点击分享最近一份给开发者，长期留在本机，不会自动上传") {
+            if (crashN > 0) MineRow(Icons.Default.BugReport, "崩溃日志（$crashN 份）", "点击分享最近一份给作者；只存在本机，不会自动上传",
+                trailing = { TextButton(onClick = { com.ggaag.filmbox.data.CrashLog.clear(); crashN = 0 }) { Text("清空", color = C.Sub) } }) {
                 com.ggaag.filmbox.data.CrashLog.latestText()?.let { t ->
                     ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t), "分享崩溃日志"))
                 }
             }
-            if (crashN > 0) MineRow(Icons.Default.DeleteSweep, "清空崩溃日志") { com.ggaag.filmbox.data.CrashLog.clear(); crashN = 0 }
             var strict by remember { mutableStateOf(Store.strictTls) }
             MineRow(Icons.Default.Security, "严格校验 HTTPS 证书", "片源、播放、下载、封面也校验证书，更安全，但证书不规范的片源会连不上（封面重启后生效）",
                 trailing = { Switch(strict, { strict = it; Store.strictTls = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { strict = !strict; Store.strictTls = strict }
-            var toVault by remember { mutableStateOf(Store.dlToVault) }
-            MineRow(Icons.Default.Lock, "下载完自动移入私密空间", "加密隐藏，私密空间上锁时会等下次解锁再移", trailing = { Switch(toVault, { toVault = it; Store.dlToVault = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { toVault = !toVault; Store.dlToVault = toVault }
-            MineRow(Icons.Default.Wifi, "仅 Wi-Fi 下载", "用流量时自动暂停，连上 Wi-Fi 自动继续", trailing = { Switch(wifi, { wifi = it; Store.dlWifiOnly = it; Downloads.recheck() }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { wifi = !wifi; Store.dlWifiOnly = wifi; Downloads.recheck() }
-            MineRow(Icons.Default.Movie, "M3U8 下载完转成 MP4", "只换封装不重编码，拖动更准、体积更小", trailing = { Switch(mp4, { mp4 = it; Store.hlsToMp4 = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { mp4 = !mp4; Store.hlsToMp4 = mp4 }
         }
         Text("私密空间", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {

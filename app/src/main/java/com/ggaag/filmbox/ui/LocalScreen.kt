@@ -172,7 +172,8 @@ private fun LocalVideos() {
         }
     }
     val gate = rememberAllFilesGate()
-    fun requestImport(list: List<LocalVideo>) = gate { if (Vault.unlocked.value) doImport(list) else pendingImport = list }
+    // 加密不用先解锁私密空间；只有旧版升级上来、还没输过一次密码的才需要解锁一次
+    fun requestImport(list: List<LocalVideo>) = gate { if (Vault.canSeal()) doImport(list) else pendingImport = list }
     LaunchedEffect(unlocked) { if (unlocked) pendingImport?.let { pendingImport = null; doImport(it) } }
 
     if (!granted) {

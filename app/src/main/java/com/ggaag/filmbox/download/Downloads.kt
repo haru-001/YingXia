@@ -104,17 +104,17 @@ object Downloads {
     fun init(ctx: Context) {
         app = ctx.applicationContext
         _tasks.value = runCatching { JSONArray(store.readText()).let { a -> (0 until a.length()).map { DlTask.fromJson(a.getJSONObject(it)) } } }.getOrDefault(emptyList())
-        scope.launch { com.ggaag.filmbox.vault.Vault.unlocked.collect { if (it) moveDoneToVault() } }
+        scope.launch { com.ggaag.filmbox.vault.Vault.unlocked.collect { moveDoneToVault() } }
     }
 
     private val vaultBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     /** 把标了「移入私密空间」且已下载完的任务加密搬进去；私密空间上锁时什么都不做，等下次解锁 */
     private fun moveDoneToVault() {
-        if (!com.ggaag.filmbox.vault.Vault.unlocked.value || !vaultBusy.compareAndSet(false, true)) return
+        if (!com.ggaag.filmbox.vault.Vault.canSeal() || !vaultBusy.compareAndSet(false, true)) return
         scope.launch {
             try {
                 val tried = HashSet<String>()
-                while (com.ggaag.filmbox.vault.Vault.unlocked.value) {
+                while (com.ggaag.filmbox.vault.Vault.canSeal()) {
                     val t = _tasks.value.firstOrNull { it.toVault && it.status == DlStatus.DONE && it.id !in tried && File(it.file).exists() } ?: break
                     tried += t.id
                     val f = File(t.file)

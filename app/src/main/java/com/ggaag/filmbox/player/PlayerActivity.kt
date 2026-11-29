@@ -1057,25 +1057,17 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = C.Accent, inactiveTrackColor = Color.White.copy(0.22f)),
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { if (engine?.isPlaying == true) engine?.pause() else engine?.play() }) {
-                                Icon(if (playing.value) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp))
-                            }
                             if (index.intValue < PlayQueue.items.size - 1) IconButton(onClick = { playIndex(index.intValue + 1, 0) }) { Icon(Icons.Default.SkipNext, null, tint = Color.White, modifier = Modifier.size(28.dp)) }
                             Spacer(Modifier.width(6.dp))
                             Text("${fmt(dragging?.let { (it * d).toLong() } ?: pos.longValue)} / ${fmt(dur.longValue)}", color = Color.White.copy(0.9f), fontSize = 13.sp)
                             Spacer(Modifier.width(14.dp))
                             if (!vrc.isVr) {
+                                // 弹幕：一个按钮，亮着 = 开着；点开面板里开关和设置都在
                                 Text("弹", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                                     modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (dmOn.value) C.Accent else Color(0x33FFFFFF))
-                                        .clickable {
-                                            dmOn.value = !dmOn.value; Danmaku.enabled = dmOn.value
-                                            if (dmOn.value && dmRaw.isEmpty()) loadDanmaku(index.intValue, force = true)
-                                        }.padding(horizontal = 8.dp, vertical = 3.dp))
-                                Text(if (dmOn.value) "弹幕设置" else "弹幕已关", color = Color.White.copy(0.75f), fontSize = 12.sp,
-                                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { panel = "danmu" }.padding(horizontal = 8.dp, vertical = 6.dp))
+                                        .clickable { panel = "danmu" }.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
                             Spacer(Modifier.weight(1f))
-                            TextChip("投屏", if (castDevice.value != null) C.Accent else Color.White) { panel = "cast" }
                             TextChip(if (speed.floatValue == 1f) "倍速" else "${speed.floatValue}x", if (speed.floatValue != 1f) C.Accent else Color.White) { panel = "speed" }
                             TextChip(listOf("适应", "填充", "拉伸", "16:9", "4:3")[scaleMode.intValue]) { scaleMode.intValue = (scaleMode.intValue + 1) % 5 }
                             if (PlayQueue.items.size > 1) TextChip("选集", C.Gold) { panel = "eps" }
