@@ -1,0 +1,73 @@
+# 影匣自动构建：推送到 main 或打 tag（v4.2.0）时编译、跑单元测试、出 4 个 APK
+# 也可以在 Actions 页面点「Run workflow」手动跑。
+# 没配 Secrets 也能编译：会用调试签名出包（artifact 名 apk-debug-signed），只能全新安装测试，不能覆盖正式版。
+# 正式签名需要在仓库 Settings → Secrets and variables → Actions 里设置：
+#   KEYSTORE_BASE64   filmbox.jks 的 base64（base64 -w0 filmbox.jks）
+#   STORE_PASSWORD    签名库密码
+#   KEY_PASSWORD      密钥密码
+#   KEY_ALIAS         可不填，默认 filmbox
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      HAS_KS: ${{ secrets.KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+
+      - name: 去掉本地沙箱专用配置
+        run: |
+          sed -i '/aapt2FromMavenOverride/d;/trustStore/d' gradle.properties
+          sed -i '/buildDirectory/d' build.gradle.kts app/build.gradle.kts
+
+      - name: 写入签名
+        if: env.HAS_KS == 'true'
+        env:
+          KS: ${{ secrets.KEYSTORE_BASE64 }}
+          SP: ${{ secrets.STORE_PASSWORD }}
+          KP: ${{ secrets.KEY_PASSWORD }}
+          KA: ${{ secrets.KEY_ALIAS }}
+        run: |
+          echo "$KS" | base64 -d > filmbox.jks
+          printf 'storeFile=filmbox.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "${KA:-filmbox}" "$KP" > keystore.properties
+
+      - name: 单元测试（SealV2 加密格式、ChaCha20 测试向量）
+        run: gradle :app:testFullDebugUnitTest --no-daemon
+
+      - name: 编译 release
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: 整理文件名
+        run: |
+          mkdir dist
+          V=$(grep versionName app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          for f in app/build/outputs/apk/*/release/*.apk; do
+            n=$(basename "$f" -release.apk | sed 's/^app-//; s/arm64-v8a/arm64/; s/armeabi-v7a/armv7/; s/^full-//')
+            cp "$f" "dist/YingXia-$V-$n.apk"
+          done
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KS == 'true'
+        with: { name: apk, path: dist/*.apk }
+
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KS != 'true'
+        with: { name: apk-debug-signed, path: dist/*.apk }
+
+      - name: 发布 Release（打 tag 时）
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_KS == 'true'
+        uses: softprops/action-gh-release@v2
+        with: { files: dist/*.apk }

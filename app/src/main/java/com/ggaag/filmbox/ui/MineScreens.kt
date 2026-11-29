@@ -1,0 +1,472 @@
+package com.ggaag.filmbox.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavHostController
+import com.ggaag.filmbox.BuildConfig
+import com.ggaag.filmbox.Routes
+import com.ggaag.filmbox.data.*
+import com.ggaag.filmbox.download.Downloads
+import com.ggaag.filmbox.vault.Vault
+import kotlinx.coroutines.launch
+
+@Composable
+fun MineScreen(nav: NavHostController) {
+    val history by Store.history.collectAsState()
+    val favs by Store.favs.collectAsState()
+    val sources by Store.sources.collectAsState()
+    val tasks by Downloads.tasks.collectAsState()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(58.dp).clip(CircleShape).background(C.AccentBrush), contentAlignment = Alignment.Center) {
+                Text("匣", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("影匣", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("自定义片源 · 本地 · VR 播放", color = C.Sub, fontSize = 12.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(vertical = 16.dp)) {
+            Stat("${history.size}", "观看记录", Modifier.weight(1f)) { nav.navigate(Routes.HISTORY) }
+            Stat("${favs.size}", "我的收藏", Modifier.weight(1f)) { nav.navigate(Routes.FAVS) }
+            Stat("${tasks.size}", "下载", Modifier.weight(1f)) { nav.navigate(Routes.DL) }
+            Stat("${sources.size}", "片源", Modifier.weight(1f)) { nav.navigate(Routes.SOURCES) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            MineRow(Icons.Default.Dns, "片源管理", "添加 / 导入 MacCMS 接口") { nav.navigate(Routes.SOURCES) }
+            MineRow(Icons.Default.Storefront, "源库", "订阅资源站清单，测速后一键加入") { nav.navigate(Routes.HUB) }
+            MineRow(Icons.Default.History, "观看记录") { nav.navigate(Routes.HISTORY) }
+            MineRow(Icons.Default.Favorite, "我的收藏") { nav.navigate(Routes.FAVS) }
+            MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间") { nav.navigate(Routes.SETTINGS) }
+            if (Store.vaultEntryVisible) { val ctx = LocalContext.current; MineRow(Icons.Default.Lock, "私密空间") { com.ggaag.filmbox.vault.VaultActivity.open(ctx) } }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("版本 ${BuildConfig.VERSION_NAME} · 检查更新", color = C.Dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)).clickable { nav.navigate(Routes.SETTINGS) }.padding(8.dp))
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable private fun Stat(n: String, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(n, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold); Text(label, color = C.Sub, fontSize = 12.sp)
+    }
+}
+
+@Composable fun MineRow(icon: ImageVector, title: String, sub: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = C.Accent, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) { Text(title, color = C.Text, fontSize = 15.sp); if (sub != null) Text(sub, color = C.Sub, fontSize = 12.sp) }
+        if (trailing != null) trailing() else Icon(Icons.Default.ChevronRight, null, tint = C.Dim)
+    }
+}
+
+// ============================================================== 片源管理
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SourcesScreen(nav: NavHostController) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sources by Store.sources.collectAsState()
+    var edit by remember { mutableStateOf<Source?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    val pings = remember { mutableStateMapOf<String, Long>() }
+    val fileImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val text = runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().readText() }.getOrNull()
+        importText(ctx, text)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar("片源管理", onBack = { nav.popBackStack() }) {
+            IconButton(onClick = { nav.navigate(Routes.HUB) }) { Icon(Icons.Default.Storefront, null, tint = C.Gold) }
+            IconButton(onClick = { scope.launch { sources.forEach { s -> launch { pings[s.key] = -2; val p = CmsApi.ping(s); SourceHealth.record(s.key, p >= 0, p.coerceAtLeast(0)); pings[s.key] = p } } } }) { Icon(Icons.Default.Speed, null, tint = C.Text) }
+            IconButton(onClick = { importing = true }) { Icon(Icons.Default.FileDownload, null, tint = C.Text) }
+            IconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, null, tint = C.Accent) }
+        }
+        if (sources.isEmpty()) {
+            Empty("支持苹果CMS(MacCMS) v8/v10 的 JSON 和 XML 采集接口\n例如 https://xxx.com/api.php/provide/vod/") {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { GradientButton("源库") { nav.navigate(Routes.HUB) }; GradientButton("手动添加") { adding = true }; GradientButton("导入") { importing = true } }
+            }
+            return@Column
+        }
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(sources, key = { it.key }) { s ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.Card).clickable { edit = s }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            HealthDot(s.key); Spacer(Modifier.width(6.dp))
+                            Text(s.name, color = if (s.disabled) C.Dim else C.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            if (SourceHealth.unstable(s.key)) { Spacer(Modifier.width(6.dp)); Tag("最近总失败", MaterialTheme.colorScheme.error) }
+                            Spacer(Modifier.width(8.dp))
+                            pings[s.key]?.let { p ->
+                                when { p == -2L -> Text("测速中", color = C.Sub, fontSize = 11.sp); p < 0 -> Tag("失败", MaterialTheme.colorScheme.error)
+                                    else -> Tag("${p}ms", if (p < 800) C.Green else C.Gold) }
+                            }
+                        }
+                        Text(s.api, color = C.Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { Store.moveSource(s.key, -1) }) { Icon(Icons.Default.KeyboardArrowUp, null, tint = C.Sub) }
+                    Switch(!s.disabled, { Store.upsertSource(s.copy(disabled = !it)) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+                    TextButton(onClick = {
+                        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("sources", Store.exportSources()))
+                        Toast.makeText(ctx, "已复制 sources.json 到剪贴板", Toast.LENGTH_SHORT).show()
+                    }) { Text("导出（复制 JSON）", color = C.Accent) }
+                }
+            }
+        }
+    }
+
+    if (adding || edit != null) SourceEditor(edit, onDismiss = { adding = false; edit = null })
+    if (importing) {
+        var text by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { importing = false }, containerColor = C.Surface,
+            title = { Text("导入片源", color = C.Text) },
+            text = {
+                Column {
+                    Text("粘贴 sources.json 内容（TBox / 番剧站格式、TVBox 配置里的 CMS 源都可以），或填一个返回 JSON 的网址。", color = C.Sub, fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(text, { text = it }, minLines = 4, maxLines = 8, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth(), placeholder = { Text("[ {\"key\":..., \"name\":..., \"api\":...} ] 或 https://...") })
+                    TextButton(onClick = { importing = false; fileImport.launch(arrayOf("application/json", "text/*", "*/*")) }) { Text("从文件导入", color = C.Accent) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    val t = text.trim()
+                    if (t.startsWith("http")) scope.launch {
+                        busy = true
+                        val body = runCatching { Net.getText(t) }.getOrNull()
+                        busy = false
+                        if (body == null) Toast.makeText(ctx, "下载失败", Toast.LENGTH_SHORT).show()
+                        else if (body.trimStart().startsWith("[") || body.trimStart().startsWith("{\"sites") || body.contains("\"api\"")) { importText(ctx, body); importing = false }
+                        else { // 当成单个 CMS 接口地址
+                            Store.upsertSource(Source(t.hashCode().toUInt().toString(16), t.substringAfter("://").substringBefore('/'), t)); importing = false
+                            Toast.makeText(ctx, "已作为单个接口添加", Toast.LENGTH_SHORT).show()
+                        }
+                    } else { importText(ctx, t); importing = false }
+                }) { Text(if (busy) "下载中…" else "导入", color = C.Accent) }
+            },
+            dismissButton = { TextButton(onClick = { importing = false }) { Text("取消", color = C.Sub) } })
+    }
+}
+
+private fun importText(ctx: Context, text: String?) {
+    val list = runCatching { Source.parseList(text ?: "") }.getOrDefault(emptyList())
+    if (list.isEmpty()) { Toast.makeText(ctx, "没有识别到可用的 CMS 片源", Toast.LENGTH_SHORT).show(); return }
+    val existing = Store.sources.value
+    val merged = existing + list.filter { n -> existing.none { it.api == n.api } }
+    Store.saveSources(merged)
+    Toast.makeText(ctx, "导入 ${merged.size - existing.size} 个片源", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun SourceEditor(src: Source?, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(src?.name ?: "") }
+    var api by remember { mutableStateOf(src?.api ?: "") }
+    var parser by remember { mutableStateOf(src?.parser ?: "") }
+    var headers by remember { mutableStateOf(src?.headers?.filterKeys { it != "User-Agent" || src.headers[it] != Net.UA }?.entries?.joinToString("\n") { "${it.key}: ${it.value}" } ?: "") }
+    var test by remember { mutableStateOf<String?>(null) }
+    fun build() = Source(src?.key ?: (api.hashCode().toUInt().toString(16)), name.ifBlank { api.substringAfter("://").substringBefore('/') }, api.trim(),
+        headers.lines().mapNotNull { l -> l.indexOf(':').takeIf { it > 0 }?.let { l.substring(0, it).trim() to l.substring(it + 1).trim() } }.toMap(), parser.trim(), src?.disabled ?: false)
+
+    AlertDialog(onDismissRequest = onDismiss, containerColor = C.Surface, title = { Text(if (src == null) "添加片源" else "编辑片源", color = C.Text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(api, { api = it }, label = { Text("接口地址") }, placeholder = { Text("https://xxx/api.php/provide/vod/") }, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(parser, { parser = it }, label = { Text("解析接口（可选）") }, placeholder = { Text("https://jx.xxx.com/?url=") }, singleLine = true, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(headers, { headers = it }, label = { Text("请求头（可选，每行 Key: Value）") }, minLines = 2, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                test?.let { Spacer(Modifier.height(8.dp)); Text(it, color = C.Sub, fontSize = 12.sp) }
+                Row {
+                    TextButton(onClick = {
+                        scope.launch {
+                            test = "测试中…"
+                            val s = build()
+                            test = runCatching {
+                                val cats = CmsApi.categories(s); val r = CmsApi.list(s, null, 1)
+                                if (r.error.isNotEmpty()) "失败：${r.error}" else "✓ 可用：${cats.size} 个分类，首页 ${r.list.size} 条，共 ${r.pageCount} 页"
+                            }.getOrElse { "失败：${it.message}" }
+                        }
+                    }) { Text("测试接口", color = C.Accent) }
+                    if (src != null) TextButton(onClick = { Store.removeSource(src.key); onDismiss() }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (!api.trim().startsWith("http")) { Toast.makeText(ctx, "接口地址要以 http 开头", Toast.LENGTH_SHORT).show(); return@TextButton }
+                Store.upsertSource(build(), src?.key); onDismiss()
+            }) { Text("保存", color = C.Accent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = C.Sub) } })
+}
+
+// ============================================================== 记录 / 收藏 / 设置
+@Composable
+fun HistoryScreen(nav: NavHostController) {
+    val history by Store.history.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        TopBar("观看记录", onBack = { nav.popBackStack() }) { if (history.isNotEmpty()) TextButton(onClick = { Store.clearHistory() }) { Text("清空", color = C.Sub) } }
+        if (history.isEmpty()) { Empty("还没有观看记录"); return@Column }
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(history, key = { it.siteKey + it.vodId }) { h ->
+                Row(Modifier.fillMaxWidth().clickable { nav.navigate(Routes.detail(h.siteKey, h.vodId)) }, verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(130.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(10.dp))) {
+                        Poster(h.pic, Modifier.fillMaxSize())
+                        if (h.duration > 0) LinearProgressIndicator(progress = { (h.position.toFloat() / h.duration).coerceIn(0f, 1f) }, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp), color = C.Accent, trackColor = Color.White.copy(0.2f))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(h.name, color = C.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("看到 ${h.epName} · ${com.ggaag.filmbox.player.PlayerActivity.fmt(h.position)}", color = C.Sub, fontSize = 12.sp)
+                        Text(Store.source(h.siteKey)?.name ?: "", color = C.Dim, fontSize = 11.sp)
+                    }
+                    IconButton(onClick = { Store.removeHistory(h) }) { Icon(Icons.Default.Close, null, tint = C.Dim) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FavScreen(nav: NavHostController) {
+    val favs by Store.favs.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        TopBar("我的收藏", onBack = { nav.popBackStack() })
+        if (favs.isEmpty()) { Empty("还没有收藏"); return@Column }
+        LazyVerticalGrid(GridCells.Adaptive(108.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(favs.sortedByDescending { it.updated }, key = { it.siteKey + it.vodId }) { f -> VodCard(f.name, f.pic, f.remarks, sub = Store.source(f.siteKey)?.name, badge = if (f.updated) "更新" else null) { nav.navigate(Routes.detail(f.siteKey, f.vodId)) } }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(nav: NavHostController) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var autoNext by remember { mutableStateOf(Store.autoNext) }
+    var threads by remember { mutableIntStateOf(Store.downloadThreads) }
+    var autoLock by remember { mutableStateOf(Store.vaultAutoLock) }
+    var changePwd by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        TopBar("设置", onBack = { nav.popBackStack() })
+        Text("播放", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            MineRow(Icons.Default.SkipNext, "自动连播下一集", trailing = { Switch(autoNext, { autoNext = it; Store.autoNext = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { autoNext = !autoNext; Store.autoNext = autoNext }
+            var eng by remember { mutableIntStateOf(Store.defaultEngine) }
+            var vhw by remember { mutableStateOf(Store.vlcHw) }
+            if (com.ggaag.filmbox.player.Vlc.available) MineRow(Icons.Default.Memory, "默认播放内核：${if (eng == 0) "自动" else "VLC"}", if (eng == 0) "Exo 优先，解不了的编码自动切 VLC，并记住该视频" else "所有视频都用 VLC（兼容最广）") { eng = 1 - eng; Store.defaultEngine = eng }
+            if (com.ggaag.filmbox.player.Vlc.available) MineRow(Icons.Default.Memory, "VLC 硬件加速", "黑屏、花屏、绿屏时关掉，改用纯软解", trailing = { Switch(vhw, { vhw = it; Store.vlcHw = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { vhw = !vhw; Store.vlcHw = vhw }
+        }
+        Text("下载", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(16.dp)) {
+            Text("M3U8 同时下载分片数：$threads", color = C.Text, fontSize = 15.sp)
+            Slider(threads.toFloat(), { threads = it.toInt(); Store.downloadThreads = threads }, valueRange = 1f..16f, steps = 14, colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent))
+            Text("保存位置：${Downloads.dir.path}", color = C.Sub, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            var wifi by remember { mutableStateOf(Store.dlWifiOnly) }
+            var mp4 by remember { mutableStateOf(Store.hlsToMp4) }
+            var parseN by remember { mutableIntStateOf(Store.parses().size) }
+            MineRow(Icons.Default.Link, "解析接口：$parseN 个", if (parseN == 0) "在源库订阅里填 TVBox 配置地址会自动导入，用于腾讯/爱奇艺等需要解析的线路" else "来自 TVBox 配置，点击清空（播放器「更多」里可按线路单独选）") {
+                if (parseN > 0) { Store.saveParses(emptyList()); parseN = 0; android.widget.Toast.makeText(ctx, "已清空解析接口", android.widget.Toast.LENGTH_SHORT).show() }
+            }
+            var ruleN by remember { mutableIntStateOf(com.ggaag.filmbox.player.AdRules.parse(Store.adRulesJson).size) }
+            MineRow(Icons.Default.Block, "去广告规则：内置 ${com.ggaag.filmbox.player.AdRules.parse(com.ggaag.filmbox.player.AdRules.BUILTIN).size} 条 + 导入 $ruleN 条", if (ruleN > 0) "导入的来自 TVBox 配置，点击清空导入的规则" else "另有通用识别，对所有片源生效") {
+                if (ruleN > 0) { Store.adRulesJson = ""; ruleN = 0 }
+            }
+            var crashN by remember { mutableIntStateOf(com.ggaag.filmbox.data.CrashLog.list().size) }
+            if (crashN > 0) MineRow(Icons.Default.BugReport, "崩溃日志（$crashN 份）", "点击分享最近一份给开发者，长期留在本机，不会自动上传") {
+                com.ggaag.filmbox.data.CrashLog.latestText()?.let { t ->
+                    ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t), "分享崩溃日志"))
+                }
+            }
+            if (crashN > 0) MineRow(Icons.Default.DeleteSweep, "清空崩溃日志") { com.ggaag.filmbox.data.CrashLog.clear(); crashN = 0 }
+            var strict by remember { mutableStateOf(Store.strictTls) }
+            MineRow(Icons.Default.Security, "严格校验 HTTPS 证书", "片源、播放、下载、封面也校验证书，更安全，但证书不规范的片源会连不上（封面重启后生效）",
+                trailing = { Switch(strict, { strict = it; Store.strictTls = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { strict = !strict; Store.strictTls = strict }
+            var toVault by remember { mutableStateOf(Store.dlToVault) }
+            MineRow(Icons.Default.Lock, "下载完自动移入私密空间", "加密隐藏，私密空间上锁时会等下次解锁再移", trailing = { Switch(toVault, { toVault = it; Store.dlToVault = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { toVault = !toVault; Store.dlToVault = toVault }
+            MineRow(Icons.Default.Wifi, "仅 Wi-Fi 下载", "用流量时自动暂停，连上 Wi-Fi 自动继续", trailing = { Switch(wifi, { wifi = it; Store.dlWifiOnly = it; Downloads.recheck() }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { wifi = !wifi; Store.dlWifiOnly = wifi; Downloads.recheck() }
+            MineRow(Icons.Default.Movie, "M3U8 下载完转成 MP4", "只换封装不重编码，拖动更准、体积更小", trailing = { Switch(mp4, { mp4 = it; Store.hlsToMp4 = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { mp4 = !mp4; Store.hlsToMp4 = mp4 }
+        }
+        Text("私密空间", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            var visible by remember { mutableStateOf(Store.vaultEntryVisible) }
+            MineRow(Icons.Default.Visibility, "在「我的」页显示入口", "关闭时只能长按首页「影匣」Logo 进入", trailing = { Switch(visible, { visible = it; Store.vaultEntryVisible = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { visible = !visible; Store.vaultEntryVisible = visible }
+            MineRow(Icons.Default.Lock, "离开 App 自动上锁", trailing = { Switch(autoLock, { autoLock = it; Store.vaultAutoLock = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { autoLock = !autoLock; Store.vaultAutoLock = autoLock }
+            if (autoLock) {
+                val delays = listOf(0, 30, 60, 300)
+                var dl by remember { mutableIntStateOf(Store.vaultLockDelay) }
+                MineRow(Icons.Default.Timer, "上锁时机：${if (dl == 0) "立即" else if (dl < 60) "${dl} 秒后" else "${dl / 60} 分钟后"}", "切出去回个消息再回来不用重新输密码") {
+                    dl = delays[(delays.indexOf(dl) + 1) % delays.size]; Store.vaultLockDelay = dl
+                }
+            }
+            var full by remember { mutableStateOf(Store.vaultFullSeal) }
+            fun setFull(v: Boolean) { full = v; Store.vaultFullSeal = v; if (v) com.ggaag.filmbox.vault.VaultSealer.resume(ctx) }
+            MineRow(Icons.Default.Shield, "后台补全完整加密", "导入时先秒级快速加密（只加密头尾和抽样块），再在后台把整个文件加密完", trailing = { Switch(full, { setFull(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { setFull(!full) }
+            if (Vault.isSetUp()) MineRow(Icons.Default.Key, "修改私密空间密码", "秒级完成，不用重新加密视频") { changePwd = true }
+            var disguise by remember { mutableStateOf(com.ggaag.filmbox.Disguise.isOn(ctx)) }
+            MineRow(Icons.Default.Calculate, "桌面图标伪装成「计算器」", "只换图标和名字，部分桌面要过几秒才刷新",
+                trailing = { Switch(disguise, { disguise = it; com.ggaag.filmbox.Disguise.set(ctx, it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) {
+                disguise = !disguise; com.ggaag.filmbox.Disguise.set(ctx, disguise)
+            }
+        }
+        Text("界面", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            var mode by remember { mutableIntStateOf(Store.uiMode) }
+            val names = listOf("自动识别", "手机界面", "电视界面")
+            MineRow(Icons.Default.Tv, "界面模式：${names[mode]}", "自动识别：电视/盒子用横版大屏界面（左侧导航 + 海报墙）。重启 App 生效") {
+                mode = (mode + 1) % 3; Store.uiMode = mode
+                Toast.makeText(ctx, "已切换为「${names[mode]}」，重新打开 App 后生效", Toast.LENGTH_SHORT).show()
+            }
+        }
+        Text("追更", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            var follow by remember { mutableStateOf(Store.followCheck) }
+            val last = Store.followLastCheck
+            MineRow(Icons.Default.NotificationsActive, "收藏有更新时提醒", if (last > 0) "上次检查：${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(last))}" else "每天联网时检查收藏的剧有没有新集",
+                trailing = { Switch(follow, { follow = it; Store.followCheck = it; FollowWorker.schedule(ctx) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { follow = !follow; Store.followCheck = follow; FollowWorker.schedule(ctx) }
+            var checking by remember { mutableStateOf(false) }
+            MineRow(Icons.Default.Refresh, if (checking) "检查中…" else "现在检查一次") {
+                if (checking) return@MineRow
+                scope.launch {
+                    checking = true
+                    val ups = runCatching { FollowWorker.check() }.getOrDefault(emptyList())
+                    checking = false
+                    Toast.makeText(ctx, if (ups.isEmpty()) "收藏的剧暂时都没有新集" else "${ups.size} 部有更新：${ups.joinToString("、") { it.name }}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        BackupSettings()
+        UpdateSettings()
+        Spacer(Modifier.height(30.dp))
+    }
+    if (changePwd) {
+        var old by remember { mutableStateOf("") }; var new by remember { mutableStateOf("") }
+        var prog by remember { mutableStateOf<Float?>(null) }
+        AlertDialog(onDismissRequest = { if (prog == null) changePwd = false }, containerColor = C.Surface, title = { Text("修改密码", color = C.Text) },
+            text = {
+                Column {
+                    OutlinedTextField(old, { old = it }, label = { Text("原密码") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), colors = pwdFieldColors())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(new, { new = it }, label = { Text("新密码（至少 4 位）") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), colors = pwdFieldColors())
+                    prog?.let { Spacer(Modifier.height(10.dp)); LinearProgressIndicator(progress = { it }, color = C.Accent, modifier = Modifier.fillMaxWidth()) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = prog == null, onClick = {
+                    if (new.length < 4) { Toast.makeText(ctx, "新密码至少 4 位", Toast.LENGTH_SHORT).show(); return@TextButton }
+                    scope.launch {
+                        prog = 0f
+                        val ok = Vault.changePassword(old, new) { p -> prog = p }
+                        prog = null
+                        Toast.makeText(ctx, if (ok) "密码已修改" else "原密码不正确", Toast.LENGTH_SHORT).show()
+                        if (ok) changePwd = false
+                    }
+                }) { Text("确定", color = C.Accent) }
+            },
+            dismissButton = { TextButton(onClick = { changePwd = false }) { Text("取消", color = C.Sub) } })
+    }
+}
+
+
+// ============================================================== 备份与同步
+@Composable
+private fun BackupSettings() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf<String?>(null) }
+    var davDialog by remember { mutableStateOf(false) }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(Backup.export(ctx).toByteArray()) } }
+            .onSuccess { Toast.makeText(ctx, "已导出备份", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(ctx, "导出失败：${it.message}", Toast.LENGTH_SHORT).show() }
+    }
+    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        runCatching { Backup.import(ctx, ctx.contentResolver.openInputStream(uri)!!.bufferedReader().readText()) }
+            .onSuccess { Toast.makeText(ctx, "已恢复 $it 项数据", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(ctx, "恢复失败：${it.message}", Toast.LENGTH_LONG).show() }
+    }
+    Text("备份与同步", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+    Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+        MineRow(Icons.Default.Upload, "导出到文件", "片源、收藏、记录、进度和设置（不含私密空间）") {
+            saveFile.launch("影匣备份-${java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.CHINA).format(java.util.Date())}.json")
+        }
+        MineRow(Icons.Default.Download, "从文件恢复") { openFile.launch(arrayOf("application/json", "text/*", "*/*")) }
+        MineRow(Icons.Default.Cloud, "WebDAV 网盘", if (Store.davUrl.isBlank()) "坚果云、NAS 等，换机/手机电视同步进度" else Store.davUrl) { davDialog = true }
+        if (Store.davUrl.isNotBlank()) {
+            fun run(label: String, block: suspend () -> String) {
+                if (busy != null) return
+                scope.launch { busy = label; val m = runCatching { block() }.getOrElse { "失败：${it.message}" }; busy = null; Toast.makeText(ctx, m, Toast.LENGTH_LONG).show() }
+            }
+            MineRow(Icons.Default.CloudUpload, if (busy == "up") "上传中…" else "备份到网盘") { run("up") { Backup.davUpload(ctx); "已备份到网盘" } }
+            MineRow(Icons.Default.CloudDownload, if (busy == "down") "下载中…" else "从网盘恢复") { run("down") { "已恢复 ${Backup.davDownload(ctx)} 项数据" } }
+        }
+    }
+    if (davDialog) {
+        var url by remember { mutableStateOf(Store.davUrl) }
+        var user by remember { mutableStateOf(Store.davUser) }
+        var pass by remember { mutableStateOf(Store.davPass) }
+        AlertDialog(onDismissRequest = { davDialog = false }, containerColor = C.Surface, title = { Text("WebDAV 网盘", color = C.Text) },
+            text = {
+                Column {
+                    OutlinedTextField(url, { url = it }, label = { Text("目录地址") }, placeholder = { Text("https://dav.jianguoyun.com/dav/影匣/") }, singleLine = true, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(user, { user = it }, label = { Text("账号") }, singleLine = true, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(pass, { pass = it }, label = { Text("密码 / 应用密码") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                    Text("备份文件名 filmbox-backup.json，目录需要先在网盘里建好。", color = C.Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            },
+            confirmButton = { TextButton(onClick = { Store.davUrl = url; Store.davUser = user; Store.davPass = pass; davDialog = false }) { Text("保存", color = C.Accent) } },
+            dismissButton = { TextButton(onClick = { davDialog = false }) { Text("取消", color = C.Sub) } })
+    }
+}
+

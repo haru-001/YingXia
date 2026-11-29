@@ -1,0 +1,15 @@
+<resources>
+    <style name="Theme.FilmBox" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+    <style name="Theme.FilmBox.Player" parent="Theme.FilmBox">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+    <color name="bg">#0B0C10</color>
+    <color name="surface">#15171D</color>
+    <color name="accent">#FF6A1F</color>
+</resources>

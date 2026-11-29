@@ -1,0 +1,107 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
+}
+
+android {
+    namespace = "com.ggaag.filmbox"
+    compileSdk = 35
+    buildToolsVersion = "35.0.0"
+    lint { checkReleaseBuilds = false; abortOnError = false }
+    defaultConfig {
+        applicationId = "com.ggaag.filmbox"
+        minSdk = 21
+        targetSdk = 34
+        versionCode = 18
+        versionName = "4.2.0"
+        vectorDrawables { useSupportLibrary = true }
+    }
+    // 没有 keystore.properties（比如 GitHub 上没配 Secrets）时用调试签名出包，至少能装上测试；
+    // 注意调试签名的包不能覆盖安装正式版，应用内更新也会因签名不一致拒绝
+    val hasKs = rootProject.file("keystore.properties").exists() || System.getenv("FILMBOX_STORE_PASS") != null
+    signingConfigs {
+        // 签名信息放在不进仓库的 keystore.properties 里（storeFile / storePassword / keyAlias / keyPassword）
+        create("rel") {
+            val p = Properties()
+            rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { p.load(it) }
+            storeFile = file("../" + p.getProperty("storeFile", "filmbox.jks"))
+            storePassword = p.getProperty("storePassword", System.getenv("FILMBOX_STORE_PASS") ?: "")
+            keyAlias = p.getProperty("keyAlias", "filmbox")
+            keyPassword = p.getProperty("keyPassword", System.getenv("FILMBOX_KEY_PASS") ?: "")
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName(if (hasKs) "rel" else "debug")
+        }
+        debug { signingConfig = signingConfigs.getByName(if (hasKs) "rel" else "debug") }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true; buildConfig = true }
+    // full：Exo + VLC，rmvb/wmv/avi 等老格式都能放；lite：只有 Exo + FFmpeg，安装包小三分之二，常见的 m3u8/mp4/mkv 都能放
+    flavorDimensions += "engine"
+    productFlavors {
+        create("full") { dimension = "engine"; isDefault = true }
+        create("lite") { dimension = "engine"; versionNameSuffix = "-lite" }
+    }
+    testOptions { unitTests.isReturnDefaultValues = true }
+    // 按 CPU 分包：libvlc 两套原生库占了大头，分开后每个安装包只带自己那套
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
+    packaging {
+        resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        jniLibs { useLegacyPackaging = true }
+    }
+}
+
+dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2024.09.02")
+    implementation(composeBom)
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.2")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.navigation:navigation-compose:2.8.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-process:2.8.6")
+    val media3 = "1.5.0"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    "fullImplementation"("org.videolan.android:libvlc-all:3.6.5")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.3")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("io.coil-kt:coil-video:2.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    // WorkManager 本身就带 Room，这里只是升到同一个版本并生成代码，几乎不增加体积
+    implementation("androidx.room:room-runtime:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}

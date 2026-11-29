@@ -1,0 +1,124 @@
+package com.ggaag.filmbox.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ggaag.filmbox.BuildConfig
+import com.ggaag.filmbox.data.Store
+import com.ggaag.filmbox.data.Updater
+import kotlinx.coroutines.launch
+
+/** 发现的新版本（全局，设置页手动检查也用它弹窗） */
+object UpdateState { var info by mutableStateOf<Updater.Info?>(null) }
+
+/** 启动时自动检查：每 6 小时最多一次，忽略过的版本不再提示 */
+@Composable
+fun AutoUpdateCheck() {
+    LaunchedEffect(Unit) {
+        if (!Store.updateAuto || !Store.updateUrl.startsWith("http")) return@LaunchedEffect
+        if (System.currentTimeMillis() - Store.updateLastCheck < 6 * 3600_000L) return@LaunchedEffect
+        Updater.check().getOrNull()?.let { if (it.force || it.code != Store.updateIgnored) UpdateState.info = it }
+    }
+    UpdateState.info?.let { UpdateDialog(it) { UpdateState.info = null } }
+}
+
+@Composable
+fun UpdateDialog(info: Updater.Info, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var prog by remember { mutableStateOf<Float?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var file by remember { mutableStateOf<java.io.File?>(null) }
+    fun install(f: java.io.File) {
+        if (!Updater.canInstall(ctx)) { Toast.makeText(ctx, "请允许影匣「安装未知应用」，返回后再点安装", Toast.LENGTH_LONG).show(); Updater.openInstallPermission(ctx) }
+        else runCatching { Updater.install(ctx, f) }.onFailure { err = "无法打开安装程序：${it.message}" }
+    }
+    AlertDialog(
+        onDismissRequest = { if (prog == null && !info.force) onClose() },
+        containerColor = C.Surface,
+        title = { Text("发现新版本 ${info.name}", color = C.Text) },
+        text = {
+            Column {
+                Text("当前 ${BuildConfig.VERSION_NAME}" + (if (info.size > 0) " · 安装包 ${"%.1f".format(info.size / 1048576f)} MB" else ""), color = C.Dim, fontSize = 12.sp)
+                if (info.notes.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(info.notes, color = C.Sub, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()))
+                }
+                prog?.let { Spacer(Modifier.height(14.dp)); LinearProgressIndicator(progress = { it }, color = C.Accent, trackColor = C.Card, modifier = Modifier.fillMaxWidth()); Text("下载中 ${(it * 100).toInt()}%", color = C.Dim, fontSize = 12.sp) }
+                err?.let { Spacer(Modifier.height(10.dp)); Text(it, color = C.Accent2, fontSize = 13.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = prog == null || file != null, onClick = {
+                file?.let { install(it); return@TextButton }
+                err = null; prog = 0f
+                scope.launch {
+                    runCatching { Updater.download(ctx, info) { p -> prog = p } }
+                        .onSuccess { file = it; install(it) }
+                        .onFailure { prog = null; err = it.message ?: "下载失败" }
+                }
+            }) { Text(if (file != null) "安装" else if (prog != null) "下载中…" else "立即更新", color = C.Accent) }
+        },
+        dismissButton = {
+            if (!info.force && prog == null) Row {
+                TextButton(onClick = { Store.updateIgnored = info.code; onClose() }) { Text("忽略此版本", color = C.Dim) }
+                TextButton(onClick = onClose) { Text("稍后", color = C.Sub) }
+            }
+        })
+}
+
+/** 设置页：更新地址 + 自动检查 + 手动检查 */
+@Composable
+fun UpdateSettings() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf(Store.updateUrl) }
+    var auto by remember { mutableStateOf(Store.updateAuto) }
+    var checking by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf(false) }
+    Text("检查更新", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            MineRow(androidx.compose.material.icons.Icons.Default.SystemUpdate, if (checking) "正在检查…" else "检查新版本", "当前 ${BuildConfig.VERSION_NAME}") {
+                if (checking) return@MineRow
+                if (!url.startsWith("http")) { edit = true; return@MineRow }
+                checking = true
+                scope.launch {
+                    Updater.check(url).onSuccess { i -> if (i == null) Toast.makeText(ctx, "已经是最新版本", Toast.LENGTH_SHORT).show() else UpdateState.info = i }
+                        .onFailure { Toast.makeText(ctx, "检查失败：${it.message}", Toast.LENGTH_LONG).show() }
+                    checking = false
+                }
+            }
+            MineRow(androidx.compose.material.icons.Icons.Default.Link, "更新地址", url.ifBlank { "未设置（version.json 或 GitHub Releases）" }) { edit = true }
+            MineRow(androidx.compose.material.icons.Icons.Default.Autorenew, "启动时自动检查", "每 6 小时最多检查一次",
+                trailing = { Switch(auto, { auto = it; Store.updateAuto = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { auto = !auto; Store.updateAuto = auto }
+        }
+    }
+    if (edit) {
+        var t by remember { mutableStateOf(url) }
+        AlertDialog(onDismissRequest = { edit = false }, containerColor = C.Surface, title = { Text("更新地址", color = C.Text) },
+            text = {
+                Column {
+                    OutlinedTextField(t, { t = it }, singleLine = true, placeholder = { Text("https://你的域名/filmbox/version.json") }, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Text("填 version.json 地址；或 GitHub：https://api.github.com/repos/用户/仓库/releases/latest", color = C.Dim, fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { url = t.trim(); Store.updateUrl = url; Store.updateLastCheck = 0; edit = false }) { Text("保存", color = C.Accent) } },
+            dismissButton = { TextButton(onClick = { edit = false }) { Text("取消", color = C.Sub) } })
+    }
+}
+
