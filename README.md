@@ -10,7 +10,7 @@
 ## 为什么写它
 
 市面上的壳子要么广告多，要么私密功能只是"藏个文件夹"，要么老电视盒子跑不动。
-影匣想做到三件事：**打开就能看、广告尽量少、私密空间是真加密**。安装包精简版只有约 4.4MB。
+影匣想做到三件事：**打开就能看、广告尽量少、藏起来的视频别人打不开**。
 
 ## 功能
 
@@ -18,7 +18,7 @@
 - **聚合搜索**：多个片源并发搜索（12 路，单站 10 秒超时），同名同年份的结果合并成一张卡，默认进最稳的那个源。
 - **片源健康分**：按成功率和耗时打分并持久化，片源管理页红黄绿一眼看清。
 - **TVBox / 影视仓配置直接导入**：支持带注释 JSON、Base64 伪装、多仓 `urls`；type 0/1/4 站点、JSON 解析和网页解析、`flags` 线路规则。（type 3 爬虫暂不支持）
-- **双内核**：完整版 ExoPlayer + VLC，rmvb / wmv / avi 老格式也能放；精简版 ExoPlayer + FFmpeg 解码，常见格式全覆盖。
+- **双内核**：ExoPlayer + VLC，Exo 解不了的自动切 VLC，rmvb / wmv / avi 老格式也能放。
 - **失败自动换源**：地址失效时自动去别的片源找同名同集，从当前进度接着播。
 - **预解析下一集**、跳片头片尾、倍速、弹幕、VR 视频。
 - **去广告**：识别 HLS 里插播的广告切片（兼容 TVBox `rules`，另有通用规则），带安全阀，不会误删正片。
@@ -40,12 +40,11 @@
 - 单个 / 批量删除，单个 / 批量加密隐藏。
 
 ### 私密空间
-- **真加密**：AES-256-CTR（没有 AES 指令的老 CPU 自动改用 ChaCha20），密钥分层（随机 DEK + PBKDF2 派生的 KEK），改密码秒级完成。
-- **秒级搬入**：同一分区直接改名，原地先加密头尾和抽样块，播放器和相册都认不出；再由后台服务慢慢补全成整文件加密。几个 G 的视频也不用等。
-- **断电安全**：每一步先写日志再改文件，崩溃或断电后下次解锁自动恢复。
+- **轻加密，一瞬间完成**：同一分区直接改名搬进库目录，只把头 4MB、尾 4MB 和每 64MB 中的 1MB 原地加密。几个 G 的视频也不用等，其他播放器和相册都读不出来。
 - **还原**：原地解密，放回原来的文件夹，相册里重新出现。
-- 指纹解锁、自动上锁宽限期、桌面图标伪装成「计算器」，通知里不出现敏感字样。
-- 加密文件可直接播放，本地解密服务只监听 127.0.0.1，并带随机 token，上锁即失效。
+- 密码只用来解开随机生成的主密钥，所以改密码是秒级的。支持指纹解锁、自动上锁宽限期，桌面图标可以伪装成「计算器」，通知里不出现敏感字样。
+- 加密文件可直接播放。本地解密服务只监听 127.0.0.1，地址带随机 token，上锁后立即失效。
+- 不做断电保护：加密或还原的那一瞬间断电，那个文件可能损坏。
 
 ### 备份与同步
 - 导出 / 恢复片源、收藏、观看记录、进度、设置。
@@ -56,16 +55,20 @@
 
 ---
 
-## 下载哪个版本
+## 下载哪个包
 
-| 版本 | 内核 | 体积 | 适合 |
-|---|---|---|---|
-| `YingXia-x.y.z-arm64.apk` | Exo + VLC | 约 27MB | 绝大多数手机 |
-| `YingXia-x.y.z-armv7.apk` | Exo + VLC | 约 24MB | 老手机、电视盒子 |
-| `YingXia-x.y.z-lite-arm64.apk` | Exo + FFmpeg | 约 4.4MB | 不看 rmvb/wmv 的手机 |
-| `YingXia-x.y.z-lite-armv7.apk` | Exo + FFmpeg | 约 4.4MB | 老设备、存储紧张 |
+| 文件 | 适合 |
+|---|---|
+| `YingXia-x.y.z-arm64.apk` | 绝大多数手机（约 27MB） |
+| `YingXia-x.y.z-armv7.apk` | 老手机、电视盒子（约 24MB） |
 
-完整版和精简版包名、签名相同，可以互相覆盖安装，数据保留。
+## 在线升级
+
+App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 GitHub Actions 编译时会自动写进去。打一个 `v` 开头的 tag（比如 `v4.3.0`）发布后，用户在 App 里就能检查到并直接升级。
+
+- 设置 → 检查更新 → 更新地址：可以改成别的仓库（`https://github.com/用户/仓库` 或 `用户/仓库`），也可以填自建的 `version.json`。
+- 国内下载 GitHub 慢时，可以填「下载加速前缀」，例如 `https://ghfast.top/`。
+- 新版本必须用同一个 `filmbox.jks` 签名才能覆盖安装，否则 App 会拦下这个包。
 
 ---
 
@@ -73,7 +76,7 @@
 
 ### 用 GitHub Actions（推荐）
 1. 把源码推到你自己的仓库。
-2. 推送 `main`，或在 Actions 页面点 **Run workflow**，会跑单元测试并出 4 个 APK。
+2. 推送 `main`，或在 Actions 页面点 **Run workflow**，会跑单元测试并出 2 个 APK。
 3. 想要正式签名，在 **Settings → Secrets and variables → Actions** 里添加：
    - `KEYSTORE_BASE64`：`base64 -w0 filmbox.jks` 的输出
    - `STORE_PASSWORD`、`KEY_PASSWORD`
@@ -94,10 +97,9 @@
   ```
 - 编译：
   ```bash
-  gradle assembleRelease          # 全部 4 个包
-  gradle assembleFullRelease      # 只要完整版
-  gradle assembleLiteRelease      # 只要精简版
-  gradle testFullDebugUnitTest    # 单元测试
+  gradle assembleRelease                        # arm64 + armv7 两个包
+  gradle assembleRelease -PupdateRepo=用户/仓库   # 本地编译时指定在线升级查哪个仓库
+  gradle testDebugUnitTest                      # 单元测试
   ```
 
 > ⚠️ `filmbox.jks` 和 `keystore.properties` 千万别传到公开仓库。换签名后旧版无法覆盖安装，应用内更新也会拒绝。
@@ -115,8 +117,6 @@ app/src/
 │   ├── cast/      DLNA 投屏与局域网中转
 │   ├── vault/     私密空间：SealV2 加密格式、密钥管理、后台补全、解密数据源
 │   └── ui/        Compose 界面（手机 + 电视）
-├── full/          VLC 内核实现
-├── lite/          VLC 空实现（精简版）
 └── test/          SealV2、HLS 去广告、TVBox 配置解析的单元测试
 ```
 
@@ -132,9 +132,10 @@ Kotlin 2.0 · Jetpack Compose · Media3 ExoPlayer 1.5 · libVLC 3.6 · OkHttp 4 
 0-3 "FBV2" | 4 state | 5 alg | 6 prof | 8-23 iv | 24-31 plainLen | 32-39 p | 40-47 done
 ```
 
-- `alg`：0 = AES-256-CTR，1 = ChaCha20（RFC 8439）
-- `prof`：快速档参数，0 = 头 8MB / 尾 8MB / 每 32MB 抽 1MB，1 = 头 4MB / 尾 4MB / 每 64MB 抽 1MB
-- `state`：1 快速加密中 / 2 已封存（`done` 推进到末尾即整文件加密）/ 3 还原中
+- 只有头 4MB、尾 4MB、每 64MB 的第 1 个 1MB 被异或加密（`prof` = 2），其余是原始数据
+- `alg`：0 = AES-256-CTR（新文件）；1 = ChaCha20，只有旧版写过，照常能读
+- `prof` 0/1、`done` > 0 是 4.1 及以前的旧格式，照常能读、能还原
+- `state`：1 加密中 / 2 已加密 / 3 还原中
 - 按绝对偏移取密钥流，可以任意位置解密，播放拖动不受影响。旧版 FBV1 文件照常读取。
 
 更新日志见 [BUILD.md](BUILD.md)。

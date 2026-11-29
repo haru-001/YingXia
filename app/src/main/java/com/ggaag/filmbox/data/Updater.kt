@@ -15,48 +15,80 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * 应用内更新。服务器上放一个 version.json：
- * {"versionCode":12,"versionName":"2.0.0","apk":"YingXia-2.0.0.apk","notes":"更新内容","force":false,"sha256":"可选"}
- * apk 可以是完整地址，也可以是相对 version.json 的文件名；分包发布时可再写 apk_arm64 / apk_armv7，精简版读 apk_lite_arm64 / apk_lite_armv7。
- * 也兼容 GitHub：https://api.github.com/repos/<用户>/<仓库>/releases/latest（tag 写 v2.0.0 或 2.0.0+12）。
+ * 应用内更新，两种来源：
+ *  1) GitHub Releases（推荐）：更新地址填 https://github.com/用户/仓库 或直接 用户/仓库。
+ *     GitHub Actions 编译的包会自动填上自己的仓库，打 v4.2.0 这样的 tag 发布后，App 就能检查到。
+ *     先走 api.github.com（带更新说明）；被限流或连不上时，改用 github.com/…/releases/latest 跳转拿到 tag，按文件名拼下载地址。
+ *     可选「下载加速前缀」（如 https://ghfast.top/），国内直连 github.com 慢时用。
+ *  2) 自建 version.json：{"versionCode":18,"versionName":"4.2.0","apk":"x.apk","apk_arm64":"…","apk_armv7":"…","notes":"…","force":false,"sha256":"可选"}
  */
 object Updater {
     data class Info(val code: Int, val name: String, val apk: String, val notes: String, val force: Boolean, val sha256: String, val size: Long)
 
+    private val arm64 get() = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+
+    /** "用户/仓库"、"https://github.com/用户/仓库/…"、"https://api.github.com/repos/用户/仓库/…" → "用户/仓库"；不是 GitHub 返回 null */
+    fun githubRepo(url: String): String? {
+        val u = url.trim().removeSuffix("/").removeSuffix(".git")
+        Regex("""^([\w.-]+)/([\w.-]+)$""").matchEntire(u)?.let { return "${it.groupValues[1]}/${it.groupValues[2]}" }
+        Regex("""^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)""").find(u)?.let { return "${it.groupValues[1]}/${it.groupValues[2].removeSuffix(".git")}" }
+        Regex("""^https?://api\.github\.com/repos/([\w.-]+)/([\w.-]+)""").find(u)?.let { return "${it.groupValues[1]}/${it.groupValues[2]}" }
+        return null
+    }
+
+    fun mirrored(url: String): String {
+        val m = Store.updateMirror.trim()
+        return if (m.startsWith("http") && url.startsWith("https://github.com/")) m.trimEnd('/') + "/" + url else url
+    }
+
     suspend fun check(url: String = Store.updateUrl): Result<Info?> = withContext(Dispatchers.IO) {
         runCatching {
-            require(url.startsWith("http")) { "还没设置更新地址" }
-            val body = Net.strictClient.newCall(Request.Builder().url(url).header("Cache-Control", "no-cache").header("Accept", "application/json").build())
-                .execute().use { r -> check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
-            val j = JSONObject(body)
-            val info = if (j.has("assets")) github(j) else Info(
-                j.optInt("versionCode", j.optInt("code")), j.optString("versionName", j.optString("name")),
-                resolve(url, j.optString(abiKey()).ifBlank { j.optString("apk", j.optString("url")) }), j.optString("notes", j.optString("changelog")),
-                j.optBoolean("force"), j.optString("sha256").lowercase(), j.optLong("size"))
+            require(url.isNotBlank()) { "还没设置更新地址" }
+            val repo = githubRepo(url)
+            val info = if (repo != null) githubCheck(repo) else {
+                require(url.startsWith("http")) { "更新地址不对：填 GitHub 仓库或 version.json 地址" }
+                val j = JSONObject(fetch(url))
+                Info(j.optInt("versionCode", j.optInt("code")), j.optString("versionName", j.optString("name")),
+                    resolve(url, j.optString(if (arm64) "apk_arm64" else "apk_armv7").ifBlank { j.optString("apk", j.optString("url")) }),
+                    j.optString("notes", j.optString("changelog")), j.optBoolean("force"), j.optString("sha256").lowercase(), j.optLong("size"))
+            }
             Store.updateLastCheck = System.currentTimeMillis()
-            require(info.apk.startsWith("http")) { "version.json 里没有 apk 地址" }
+            require(info.apk.startsWith("http")) { "没找到安装包地址" }
             if (info.code > BuildConfig.VERSION_CODE) info else null
         }
+    }
+
+    private fun fetch(url: String): String =
+        Net.strictClient.newCall(Request.Builder().url(url).header("Cache-Control", "no-cache").header("Accept", "application/json").build())
+            .execute().use { r -> check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
+
+    private fun githubCheck(repo: String): Info {
+        val api = runCatching { github(JSONObject(fetch("https://api.github.com/repos/$repo/releases/latest"))) }
+        api.getOrNull()?.let { return it }
+        // API 被限流（每小时 60 次）或连不上：看 releases/latest 跳到哪个 tag，按工作流的文件名拼地址
+        val tag = runCatching {
+            Net.strictClient.newBuilder().followRedirects(false).build()
+                .newCall(Request.Builder().url(mirrored("https://github.com/$repo/releases/latest")).build()).execute()
+                .use { r -> r.header("Location")?.substringAfterLast("/tag/", "")?.takeIf { it.isNotBlank() } }
+        }.getOrNull() ?: throw api.exceptionOrNull() ?: IllegalStateException("仓库里还没有发布 Release")
+        val name = tag.removePrefix("v").substringBefore('+').substringBefore('(')
+        val apk = "https://github.com/$repo/releases/download/$tag/YingXia-$name-${if (arm64) "arm64" else "armv7"}.apk"
+        return Info(codeOf(tag, name), name, apk, "", false, "", 0)
     }
 
     private fun github(j: JSONObject): Info {
         val tag = j.optString("tag_name")
         val a = j.getJSONArray("assets")
         val apks = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("name").endsWith(".apk") }
-        val tag64 = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
-        val lite = BuildConfig.FLAVOR == "lite"
-        fun abiOk(n: String) = if (tag64) "arm64" in n else "armeabi" in n || "v7a" in n
-        // 精简版只认文件名带 lite 的包，完整版不选 lite 包，避免互相覆盖
-        val apk = apks.firstOrNull { it.optString("name").let { n -> abiOk(n) && ("lite" in n.lowercase()) == lite } }
-            ?: apks.firstOrNull { ("lite" in it.optString("name").lowercase()) == lite } ?: error("Release 里没有对应的 APK")
-        // tag 例：v2.0.0+12 / 2.0.0(12) / v2.0.0 —— 没写 versionCode 时按版本号比较
+        fun abiOk(n: String) = if (arm64) "arm64" in n else ("armv7" in n || "armeabi" in n || "v7a" in n)
+        val apk = apks.firstOrNull { abiOk(it.optString("name").lowercase()) } ?: apks.firstOrNull() ?: error("Release 里没有 APK")
         val name = tag.removePrefix("v").substringBefore('+').substringBefore('(')
-        val code = Regex("""[+(](\d+)""").find(tag)?.groupValues?.get(1)?.toInt() ?: if (newer(name, BuildConfig.VERSION_NAME)) BuildConfig.VERSION_CODE + 1 else 0
-        return Info(code, name, apk.optString("browser_download_url"), j.optString("body"), false, "", apk.optLong("size"))
+        return Info(codeOf(tag, name), name, apk.optString("browser_download_url"), j.optString("body"), false, "", apk.optLong("size"))
     }
 
-    /** version.json 可以分别给 apk_arm64 / apk_armv7，没有就用通用的 apk */
-    private fun abiKey() = (if (BuildConfig.FLAVOR == "lite") "apk_lite_" else "apk_") + if (Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a") "arm64" else "armv7"
+    /** tag 例：v4.2.0+18 / 4.2.0(18) / v4.2.0 —— 没写 versionCode 时按版本号比较 */
+    private fun codeOf(tag: String, name: String) =
+        Regex("""[+(](\d+)""").find(tag)?.groupValues?.get(1)?.toInt() ?: if (newer(name, BuildConfig.VERSION_NAME)) BuildConfig.VERSION_CODE + 1 else 0
 
     private fun newer(a: String, b: String): Boolean {
         val x = a.split('.').map { s -> s.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }; val y = b.split('.').map { s -> s.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
@@ -72,7 +104,7 @@ object Updater {
     suspend fun download(ctx: Context, info: Info, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         val f = file(ctx); val tmp = File(f.path + ".part")
         tmp.delete()
-        Net.strictClient.newCall(Request.Builder().url(info.apk).build()).execute().use { r ->
+        Net.strictClient.newCall(Request.Builder().url(mirrored(info.apk)).build()).execute().use { r ->
             check(r.isSuccessful) { "下载失败 HTTP ${r.code}" }
             val total = r.body!!.contentLength().takeIf { it > 0 } ?: info.size
             val md = MessageDigest.getInstance("SHA-256")

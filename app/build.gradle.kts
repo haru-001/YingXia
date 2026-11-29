@@ -19,6 +19,9 @@ android {
         versionCode = 18
         versionName = "4.2.0"
         vectorDrawables { useSupportLibrary = true }
+        // 应用内更新默认查的 GitHub 仓库（用户/仓库）。GitHub Actions 里自动取当前仓库，本地编译可用 -PupdateRepo=用户/仓库 指定
+        val repo = (project.findProperty("updateRepo") as String?) ?: System.getenv("GITHUB_REPOSITORY") ?: ""
+        buildConfigField("String", "UPDATE_REPO", "\"$repo\"")
     }
     // 没有 keystore.properties（比如 GitHub 上没配 Secrets）时用调试签名出包，至少能装上测试；
     // 注意调试签名的包不能覆盖安装正式版，应用内更新也会因签名不一致拒绝
@@ -49,13 +52,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
-    // full：Exo + VLC，rmvb/wmv/avi 等老格式都能放；lite：只有 Exo + FFmpeg，安装包小三分之二，常见的 m3u8/mp4/mkv 都能放
-    flavorDimensions += "engine"
-    productFlavors {
-        create("full") { dimension = "engine"; isDefault = true }
-        create("lite") { dimension = "engine"; versionNameSuffix = "-lite" }
-    }
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions { unitTests.isReturnDefaultValues = true; unitTests.all { it.maxHeapSize = "2g" } }
     // 按 CPU 分包：libvlc 两套原生库占了大头，分开后每个安装包只带自己那套
     splits {
         abi {
@@ -91,7 +88,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
-    "fullImplementation"("org.videolan.android:libvlc-all:3.6.5")
+    implementation("org.videolan.android:libvlc-all:3.6.5")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.8.3")
     implementation("io.coil-kt:coil-compose:2.7.0")

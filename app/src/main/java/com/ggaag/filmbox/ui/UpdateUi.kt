@@ -28,9 +28,9 @@ object UpdateState { var info by mutableStateOf<Updater.Info?>(null) }
 @Composable
 fun AutoUpdateCheck() {
     LaunchedEffect(Unit) {
-        if (!Store.updateAuto || !Store.updateUrl.startsWith("http")) return@LaunchedEffect
+        if (!Store.updateAuto || Store.updateUrl.isBlank()) return@LaunchedEffect
         if (System.currentTimeMillis() - Store.updateLastCheck < 6 * 3600_000L) return@LaunchedEffect
-        Updater.check().getOrNull()?.let { if (it.force || it.code != Store.updateIgnored) UpdateState.info = it }
+        Updater.check().getOrNull()?.let { if (it.force || it.name != Store.updateIgnored) UpdateState.info = it }
     }
     UpdateState.info?.let { UpdateDialog(it) { UpdateState.info = null } }
 }
@@ -74,7 +74,7 @@ fun UpdateDialog(info: Updater.Info, onClose: () -> Unit) {
         },
         dismissButton = {
             if (!info.force && prog == null) Row {
-                TextButton(onClick = { Store.updateIgnored = info.code; onClose() }) { Text("忽略此版本", color = C.Dim) }
+                TextButton(onClick = { Store.updateIgnored = info.name; onClose() }) { Text("忽略此版本", color = C.Dim) }
                 TextButton(onClick = onClose) { Text("稍后", color = C.Sub) }
             }
         })
@@ -94,7 +94,7 @@ fun UpdateSettings() {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             MineRow(androidx.compose.material.icons.Icons.Default.SystemUpdate, if (checking) "正在检查…" else "检查新版本", "当前 ${BuildConfig.VERSION_NAME}") {
                 if (checking) return@MineRow
-                if (!url.startsWith("http")) { edit = true; return@MineRow }
+                if (url.isBlank()) { edit = true; return@MineRow }
                 checking = true
                 scope.launch {
                     Updater.check(url).onSuccess { i -> if (i == null) Toast.makeText(ctx, "已经是最新版本", Toast.LENGTH_SHORT).show() else UpdateState.info = i }
@@ -102,22 +102,27 @@ fun UpdateSettings() {
                     checking = false
                 }
             }
-            MineRow(androidx.compose.material.icons.Icons.Default.Link, "更新地址", url.ifBlank { "未设置（version.json 或 GitHub Releases）" }) { edit = true }
+            MineRow(androidx.compose.material.icons.Icons.Default.Link, "更新地址", url.ifBlank { "未设置（GitHub 仓库或 version.json）" }) { edit = true }
             MineRow(androidx.compose.material.icons.Icons.Default.Autorenew, "启动时自动检查", "每 6 小时最多检查一次",
                 trailing = { Switch(auto, { auto = it; Store.updateAuto = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { auto = !auto; Store.updateAuto = auto }
         }
     }
     if (edit) {
         var t by remember { mutableStateOf(url) }
+        var mirror by remember { mutableStateOf(Store.updateMirror) }
         AlertDialog(onDismissRequest = { edit = false }, containerColor = C.Surface, title = { Text("更新地址", color = C.Text) },
             text = {
                 Column {
-                    OutlinedTextField(t, { t = it }, singleLine = true, placeholder = { Text("https://你的域名/filmbox/version.json") }, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(8.dp))
-                    Text("填 version.json 地址；或 GitHub：https://api.github.com/repos/用户/仓库/releases/latest", color = C.Dim, fontSize = 12.sp)
+                    OutlinedTextField(t, { t = it }, singleLine = true, placeholder = { Text("https://github.com/用户/仓库") }, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Text("填 GitHub 仓库地址（或「用户/仓库」），打 v 开头的 tag 发布 Release 后就能在线升级；也可以填自建 version.json 地址", color = C.Dim, fontSize = 12.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(mirror, { mirror = it }, singleLine = true, label = { Text("下载加速前缀（可选）") }, placeholder = { Text("https://ghfast.top/") }, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Text("国内直连 GitHub 下载慢或失败时填，会加在 github.com 下载地址前面", color = C.Dim, fontSize = 12.sp)
                 }
             },
-            confirmButton = { TextButton(onClick = { url = t.trim(); Store.updateUrl = url; Store.updateLastCheck = 0; edit = false }) { Text("保存", color = C.Accent) } },
+            confirmButton = { TextButton(onClick = { url = t.trim(); Store.updateUrl = url; Store.updateMirror = mirror; Store.updateLastCheck = 0; edit = false }) { Text("保存", color = C.Accent) } },
             dismissButton = { TextButton(onClick = { edit = false }) { Text("取消", color = C.Sub) } })
     }
 }

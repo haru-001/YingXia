@@ -65,8 +65,8 @@ data class ImportResult(val okCount: Int, val toDelete: List<Uri>, val fail: Lis
  * 加密库 v3
  *  - 密钥分层：随机 256 位 DEK 加密所有文件；密码 → PBKDF2-HMAC-SHA256(12 万次) → KEK，meta.json 只存 GCM(KEK, DEK)。
  *    改密码只重新包装 32 字节，不碰视频。旧版（DEK = 密码派生密钥）解锁时自动迁移，旧文件不用重加密。
- *  - FBV2（新）：库目录在 /sdcard/.FilmBoxVault，同一分区 renameTo 秒级搬入，原地 AES-CTR；先快速加密，后台补全完整加密。
- *    跨分区或没有「所有文件访问」权限时回退为复制 + 完整加密，同样写成 FBV2。
+ *  - FBV2：库目录在 /sdcard/.FilmBoxVault，同一分区 renameTo 搬入，原地只加密头尾和抽样块（轻加密，让其他播放器读不出来）。
+ *    跨分区或没有「所有文件访问」权限时先原样复制进库，再同样轻加密。
  *  - FBV1（旧）：文件头 "FBV1" + IV，仍可播放 / 还原。
  *  - 列表用 AES-GCM 存成 index.enc；缩略图加密。
  */
@@ -92,7 +92,6 @@ object Vault {
 
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
-        SealV2.defaultAlg = if (cpuHasAes()) 0 else 1
         dir = File(ctx.filesDir, "vault").apply { mkdirs() }
         File(dir, "thumbs").mkdirs()
     }
@@ -102,11 +101,6 @@ object Vault {
     /** 共享存储上的库目录（和相册同一分区，搬入只需改名） */
     val extDir: File get() = File(extRoot, ".FilmBoxVault")
 
-    /** CPU 有 AES 指令（几乎所有 arm64、x86）就用 AES-CTR，否则（老 armv7）用 ChaCha20 */
-    private fun cpuHasAes(): Boolean = runCatching {
-        File("/proc/cpuinfo").readLines().filter { it.startsWith("Features") || it.startsWith("flags") }
-            .let { l -> if (l.isEmpty()) true else l.any { line -> line.substringAfter(':').split(' ').contains("aes") } }
-    }.getOrDefault(true)
     private fun ensureExtDir(): File? = runCatching {
         extDir.apply { mkdirs(); File(this, ".nomedia").let { if (!it.exists()) it.createNewFile() } }.takeIf { it.isDirectory && it.canWrite() }
     }.getOrNull()
@@ -191,7 +185,7 @@ object Vault {
 
     private fun onUnlocked(k: ByteArray) {
         key = k; loadIndex(); _unlocked.value = true
-        VaultSealer.onUnlocked(appCtx, k, dir)
+        Thread { runCatching { recoverAll() } }.start()
     }
 
     /** 改密码：只重新包装 DEK，秒级完成，指纹也不用重开 */
@@ -223,19 +217,6 @@ object Vault {
         }
     }
     private fun updateItems(f: (List<VaultItem>) -> List<VaultItem>) { synchronized(indexLock) { _items.value = f(_items.value) }; saveIndex() }
-
-    /** 后台加密用：库上锁后列表被清空，这里直接改索引文件 */
-    internal fun markFull(id: String, k: ByteArray, space: File) {
-        synchronized(indexLock) {
-            if (_unlocked.value && space == dir) { _items.value = _items.value.map { if (it.id == id) it.copy(full = true) else it }; saveIndex(); return }
-            runCatching {
-                val idx = File(space, "index.enc")
-                val a = JSONArray(String(gcmDec(k, idx.readBytes())))
-                for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("id") == id) o.put("full", true) }
-                val tmp = File(space, "index.tmp"); tmp.writeBytes(gcmEnc(k, a.toString().toByteArray())); tmp.renameTo(idx)
-            }
-        }
-    }
 
     // ------------------------------------------------------------------ CTR（实现在 Crypto.kt，纯 JVM，单元测试可直接跑）
     fun ctrIv(iv: ByteArray, blockIndex: Long) = Crypto.ctrIv(iv, blockIndex)
@@ -393,7 +374,7 @@ object Vault {
             updateItems { listOf(pending) + it }
             if (src.renameTo(dst)) {
                 try {
-                    SealV2.sealFast(dst, k)
+                    SealV2.seal(dst, k)
                 } catch (e: Exception) {
                     runCatching { SealV2.unseal(dst, k); dst.renameTo(src) }
                     updateItems { l -> l.filter { it.id != id } }; thumbFile(id).delete()
@@ -401,21 +382,21 @@ object Vault {
                 }
                 progress(1f)
                 MediaScannerConnection.scanFile(appCtx, arrayOf(path, dst.path), null, null)
-                val item = pending.copy(src = "")
+                val item = pending.copy(src = "", full = true)
                 updateItems { l -> l.map { if (it.id == id) item else it } }
-                VaultSealer.enqueue(appCtx, id, dst, k, dir)
                 return@withContext item to true
             }
             updateItems { l -> l.filter { it.id != id } } // 改名失败（跨挂载点等）→ 走复制
         }
 
-        // ---- 复制通道：整文件加密写成 FBV2
+        // ---- 复制通道（跨分区 / 没有所有文件权限）：原样复制进库，再和快速通道一样只加密头尾和抽样块
         val total = sizeOf(uri)
         val outDir = if (MediaOps.canWriteAnywhere(appCtx)) ensureExtDir() ?: dir else dir
         val out = File(outDir, "$id.vbx")
         try {
             val input = if (uri.scheme == "file") File(uri.path!!).inputStream() else appCtx.contentResolver.openInputStream(uri)!!
-            input.use { SealV2.encryptCopy(it, out, k) { n -> if (total > 0) progress(n.toFloat() / total) } }
+            input.use { inp -> FileOutputStream(out).use { os -> pump(inp, os, { _, n -> n }) { n -> if (total > 0) progress(n.toFloat() / total * 0.98f) } } }
+            SealV2.seal(out, k)
         } catch (e: Exception) { out.delete(); thumbFile(id).delete(); throw e }
         val item = VaultItem(id, name, out.length() - SealV2.FOOTER, dur, System.currentTimeMillis(), orig = orig, full = true)
         updateItems { listOf(item) + it }
@@ -424,9 +405,8 @@ object Vault {
     }
 
     fun delete(item: VaultItem) {
-        VaultSealer.cancel(item.id)
         val f = file(item.id)
-        SealV2.lockOf(f).writeLock().let { l -> l.lock(); try { f.delete(); File(f.path + ".jr").delete() } finally { l.unlock() } }
+        f.delete(); File(f.path + ".jr").delete()
         thumbFile(item.id).delete(); thumbCache.remove(item.id)
         updateItems { l -> l.filter { it.id != item.id } }
     }
@@ -455,12 +435,11 @@ object Vault {
     /** 解密还原：写回原文件夹（相册里重新出现），成功后从私密空间移除。返回还原位置 */
     suspend fun restore(item: VaultItem, progress: (Float) -> Unit = {}): String = withContext(Dispatchers.IO) {
         val k = key ?: error("加密库未解锁")
-        VaultSealer.cancel(item.id)
         val f = file(item.id)
         val v2 = SealV2.isV2(f)
         // 快速通道：库目录在共享存储上 → 原地解密 + 改名回去
         if (v2 && f.parentFile?.absolutePath == extDir.absolutePath && MediaOps.canWriteAnywhere(appCtx)) {
-            SealV2.unseal(f, k, progress)
+            SealV2.unseal(f, k)
             val (target, rel) = uniqueTarget(item.orig, item.name)
             if (f.renameTo(target)) {
                 MediaScannerConnection.scanFile(appCtx, arrayOf(target.absolutePath), arrayOf(MediaOps.mimeOf(item.name)), null)
@@ -504,28 +483,24 @@ object Vault {
         ok.toList() to fail.toList()
     }
 
-    /** 解锁后的崩溃恢复：处理搬到一半 / 加密到一半 / 还原到一半的文件。返回需要后台补全的 id */
-    internal fun recoverAll(k: ByteArray): List<String> {
-        val pending = ArrayList<String>()
+    /** 解锁后收尾：上次搬到一半的条目、加密或还原到一半的文件（再跑一遍 seal 就能补齐） */
+    private fun recoverAll() {
         var changed = false
         val fixed = _items.value.mapNotNull { it0 ->
             var it = it0
             val f = file(it.id)
             if (it.src.isNotEmpty()) {
-                val src = File(it.src)
-                if (!f.exists()) { changed = true; if (!src.exists()) return@mapNotNull null else { thumbFile(it.id).delete(); return@mapNotNull null } }
+                if (!f.exists()) { changed = true; thumbFile(it.id).delete(); return@mapNotNull null }
                 it = it.copy(src = ""); changed = true
             }
             if (f.exists() && f.parentFile?.absolutePath == extDir.absolutePath) {
+                val k = key ?: return
                 val ft = SealV2.footerOf(f)
-                if (ft == null || ft.state != 2 || File(f.path + ".jr").exists()) runCatching { SealV2.sealFast(f, k) }
-                val ft2 = SealV2.footerOf(f)
-                if (ft2 != null && !SealV2.isFull(ft2)) { pending += it.id; if (it.full) { it = it.copy(full = false); changed = true } }
-                else if (ft2 != null && !it.full) { it = it.copy(full = true); changed = true }
+                if (ft == null || ft.state != 2) runCatching { SealV2.seal(f, k) }
+                File(f.path + ".jr").delete()
             }
             it
         }
         if (changed) { synchronized(indexLock) { _items.value = fixed }; saveIndex() }
-        return pending
     }
 }

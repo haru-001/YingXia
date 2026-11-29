@@ -135,11 +135,6 @@
         </provider>
 
         <service
-            android:name=".vault.VaultSealService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <service
             android:name=".player.PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

@@ -147,15 +147,8 @@ private fun VaultScreen(onClose: () -> Unit) {
                     }
                     if (items.isNotEmpty()) TextButton(onClick = { confirmRestore = items }) { Text("全部解密还原", color = C.Accent, fontSize = 12.sp) }
                 }
-                val seal by VaultSealer.state.collectAsState()
-                seal?.let { (left, p) ->
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(progress = { p }, color = C.Accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                        Text("  后台补全完整加密 · 剩 $left 个 · ${(p * 100).toInt()}%", color = C.Sub, fontSize = 11.sp)
-                    }
-                }
                 AllFilesBanner(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                if (items.isEmpty()) Empty("这里还是空的\n点右下角导入视频：开了「所有文件访问」时秒级完成，\n原文件从相册消失，解密还原后回到原来的文件夹")
+                if (items.isEmpty()) Empty("这里还是空的\n点右下角导入视频：开了「所有文件访问」时一瞬间完成，\n原文件从相册消失，解密还原后回到原来的文件夹")
                 LazyVerticalGrid(GridCells.Adaptive(160.dp), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 90.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(items, key = { it.id }) { v ->
@@ -173,8 +166,6 @@ private fun VaultScreen(onClose: () -> Unit) {
                                 if (selecting) Icon(if (isSel) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, null,
                                     tint = if (isSel) C.Accent else Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(22.dp))
                                 else Icon(Icons.Default.MoreVert, null, tint = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(20.dp).clickable { menuFor = v })
-                                if (!v.full) Text("快速加密", color = Color.White, fontSize = 9.sp, modifier = Modifier.align(Alignment.BottomStart).padding(5.dp)
-                                    .clip(RoundedCornerShape(4.dp)).background(C.Gold.copy(0.85f)).padding(horizontal = 4.dp, vertical = 1.dp))
                                 if (isSel) Box(Modifier.matchParentSize().background(C.Accent.copy(0.18f)))
                             }
                             Spacer(Modifier.height(5.dp))

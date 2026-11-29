@@ -65,26 +65,42 @@
 
 ## 4.2.0（versionCode 18）
 
-### GitHub 直接编译
-- `.github/workflows/build.yml`：推送 main、打 `v*` tag 或在 Actions 页面手动「Run workflow」都会跑单元测试并出 4 个 APK（full/lite × arm64/armv7）。
-- 配了 Secrets（`KEYSTORE_BASE64`、`STORE_PASSWORD`、`KEY_PASSWORD`，`KEY_ALIAS` 可选）→ 正式签名，artifact 名 `apk`，打 tag 自动发 Release。
-- 没配 Secrets → 用调试签名出包，artifact 名 `apk-debug-signed`，只能全新安装测试，不能覆盖正式版（签名不同）。
-- `app/build.gradle.kts`：没有 `keystore.properties` 时自动退回调试签名，不再因为找不到 filmbox.jks 编译失败。
+### 只保留一个版本
+- 去掉 lite 精简版和 full/lite 分包配置，VLC 内核代码移到 `app/src/main`。每次编译出 arm64、armv7 两个包。
+- 单元测试命令改为 `gradle testDebugUnitTest`。
 
-### 加密提速（目标每个视频约 1 秒）
-- 快速档新参数：头 4MB、尾 4MB、每 64MB 抽 1MB（旧：8/8/32）。尾部第 6 字节 `prof` 记录档位，旧文件 prof=0 按旧参数读写，不用重加密。
-- 批量日志：快速加密的块先顺序写进一个 `.jr` 日志、只 fsync 一次，再逐块原地异或、再 fsync 一次（每批最多 48 块）。
-  旧做法每个 1MB 抽样块都单独建日志 + 3 次 fsync，2GB 视频约 190 次 fsync；现在约 5 次。断电恢复兼容新旧两种日志。
-- 还原（解密）也走批量日志，fsync 次数同样大幅减少。
-- 封面：Android 8.1+ 用 `getScaledFrameAtTime` 直接解 480 宽小图。
-- 批量加密：同分区改名搬入的同时 4 个（原来 2 个），需要复制整文件加密的仍是 2 个。
-- 后台补全（完整加密）逻辑不变。
-- 测试：SealV2Test 改为 2 种算法 × 2 种快速档，并新增批量日志断电恢复（日志完整 + 原文件改了一半 / 日志没写完）测试，JVM 下通过。
+### GitHub 编译与在线升级
+- 推送 main、打 `v*` tag，或在 Actions 页面手动 Run workflow，都会跑测试并出包。
+- 配了 Secrets（`KEYSTORE_BASE64`、`STORE_PASSWORD`、`KEY_PASSWORD`、`KEY_ALIAS`）就用正式签名；没配就用调试签名，artifact 名为 `apk-debug-signed`。
+- 打 tag 会自动发 Release。工作流已加 `permissions: contents: write`。
+- 在线升级：Actions 编译时会把当前仓库写进 `BuildConfig.UPDATE_REPO`，App 默认就去这个仓库的 Releases 检查更新。
+  - 先查 api.github.com，能拿到更新说明。
+  - 被限流或连不上时，改从 github.com/…/releases/latest 的跳转取 tag，再按 `YingXia-版本-arm64/armv7.apk` 拼出下载地址。
+  - 设置 → 检查更新 → 更新地址，可以改填其它仓库（`https://github.com/用户/仓库` 或 `用户/仓库`）或自建的 version.json。
+  - 也可以填「下载加速前缀」（如 `https://ghfast.top/`），国内直连 GitHub 慢时用。
+  - 「忽略此版本」改为按版本名记录。修正了 armv7 设备可能选到 arm64 包的问题。
+  - 签名必须一致才能覆盖安装，所以要一直用同一个 filmbox.jks。
 
-### 本地视频：删除 / 批量删除
-- 单个：视频右上角「⋮」→「删除」，确认后删除。
-- 批量：长按或点「多选」→ 勾选（支持全选、按文件夹全选）→ 顶栏垃圾桶 → 确认。
-- Android 11+ 系统弹一次确认框整批删除；开了「所有文件访问」或 Android 10 及以下直接删。删的是手机里的原文件，不进私密空间，无法恢复。
+### 私密空间：轻加密
+- 目标只是让其他播放器、相册读不出来：加密头 4MB、尾 4MB、每 64MB 的第 1 个 1MB（尾部 prof=2）。几 GB 的视频也是一瞬间完成。
+- 不再在后台补全整文件加密：删掉了 VaultSealer、对应的前台服务、设置开关和「快速加密」角标。
+- 不再做断电保护：去掉了 .jr 日志和 fsync。加密或还原过程中断电，那个文件可能损坏。
+- 新文件统一用 AES-CTR。旧文件（prof 0/1、ChaCha20、补全过一部分的）照常能播放、能还原。
+- 跨分区或没有「所有文件访问」权限时，先原样复制进库，再同样只加密这几块。
+- 封面：Android 8.1+ 直接解码 480 宽的小图。批量导入时，同分区的同时处理 4 个。
+
+### 本地视频：删除和批量删除
+- 单个：视频右上角 ⋮ → 删除。
+- 批量：进入多选 → 勾选 → 点顶栏垃圾桶。
+- Android 11+ 由系统弹一次确认框，整批删除。删除后无法恢复。
+
+### 弹幕
+- 实测两个默认弹幕服务都能用：搜剧、取集列表、拉弹幕都正常。
+- 修正：服务端自动匹配兜底时，剧名或季数对不上就不采用。以前「庆余年第二季」会被配成第一季的弹幕，「进击的巨人 第四季」会被配成同名真人电影。
+
+### 测试
+- SealV2Test 重写：覆盖 ChaCha20 测试向量；新文件的加密、读取和还原（0 字节到 70MB）；旧格式文件的读取和还原（2 种算法 × 2 种档位 × 3 种补全进度）。
+- 测试改成边读边比较，不再整份读进内存。Gradle 测试堆设为 2g，修掉 GitHub 上的 OutOfMemoryError。在 300MB 堆下也已跑通。
 
 ## 4.1.0（versionCode 17）
 

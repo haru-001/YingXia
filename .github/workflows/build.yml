@@ -1,4 +1,4 @@
-# 影匣自动构建：推送到 main 或打 tag（v4.2.0）时编译、跑单元测试、出 4 个 APK
+# 影匣自动构建：推送到 main 或打 tag（v4.2.0）时编译、跑单元测试、出 2 个 APK（arm64 / armv7）
 # 也可以在 Actions 页面点「Run workflow」手动跑。
 # 没配 Secrets 也能编译：会用调试签名出包（artifact 名 apk-debug-signed），只能全新安装测试，不能覆盖正式版。
 # 正式签名需要在仓库 Settings → Secrets and variables → Actions 里设置：
@@ -13,6 +13,9 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write   # 打 tag 时发布 Release 要用
 
 jobs:
   build:
@@ -44,7 +47,7 @@ jobs:
           printf 'storeFile=filmbox.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "${KA:-filmbox}" "$KP" > keystore.properties
 
       - name: 单元测试（SealV2 加密格式、ChaCha20 测试向量）
-        run: gradle :app:testFullDebugUnitTest --no-daemon
+        run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: 编译 release
         run: gradle :app:assembleRelease --no-daemon
@@ -53,8 +56,8 @@ jobs:
         run: |
           mkdir dist
           V=$(grep versionName app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
-          for f in app/build/outputs/apk/*/release/*.apk; do
-            n=$(basename "$f" -release.apk | sed 's/^app-//; s/arm64-v8a/arm64/; s/armeabi-v7a/armv7/; s/^full-//')
+          for f in $(find app/build/outputs/apk -path '*release*' -name '*.apk'); do
+            n=$(basename "$f" -release.apk | sed 's/^app-//; s/arm64-v8a/arm64/; s/armeabi-v7a/armv7/; ')
             cp "$f" "dist/YingXia-$V-$n.apk"
           done
           ls -l dist

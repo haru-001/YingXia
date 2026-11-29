@@ -231,6 +231,10 @@ object Danmaku {
         val m = ms.getJSONObject(0)
         val et = m.optString("episodeTitle")
         val base = parseAnimeTitle(m.optString("animeTitle")).first
+        // 服务端匹配常把「第二季」配成第一季、或配到名字相近的别的剧：剧名对不上或季数不同就不用，免得放错弹幕
+        val (an, aseason) = splitName(base)
+        val n1 = norm(an); val n2 = norm(name)
+        if (n1.isEmpty() || !(n1 == n2 || n1.startsWith(n2) || n2.startsWith(n1)) || (num != null && aseason != season)) return null
         val gotNum = epNumber(et.replace(Regex("""【[^】]*】"""), " ").replace(base, " "))
         return Match(m.optLong("animeId"), m.optString("animeTitle"), m.optLong("episodeId"), et.replace(Regex("""^【[^】]*】\s*"""), ""), -1, num, num == null || gotNum == num)
     }

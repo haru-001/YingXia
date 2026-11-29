@@ -346,9 +346,6 @@ fun SettingsScreen(nav: NavHostController) {
                     dl = delays[(delays.indexOf(dl) + 1) % delays.size]; Store.vaultLockDelay = dl
                 }
             }
-            var full by remember { mutableStateOf(Store.vaultFullSeal) }
-            fun setFull(v: Boolean) { full = v; Store.vaultFullSeal = v; if (v) com.ggaag.filmbox.vault.VaultSealer.resume(ctx) }
-            MineRow(Icons.Default.Shield, "后台补全完整加密", "导入时先秒级快速加密（只加密头尾和抽样块），再在后台把整个文件加密完", trailing = { Switch(full, { setFull(it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { setFull(!full) }
             if (Vault.isSetUp()) MineRow(Icons.Default.Key, "修改私密空间密码", "秒级完成，不用重新加密视频") { changePwd = true }
             var disguise by remember { mutableStateOf(com.ggaag.filmbox.Disguise.isOn(ctx)) }
             MineRow(Icons.Default.Calculate, "桌面图标伪装成「计算器」", "只换图标和名字，部分桌面要过几秒才刷新",

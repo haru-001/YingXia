@@ -160,14 +160,19 @@ object Store {
         set(v) { sp.edit().putInt("ui_mode", v).apply() }
     /** 检查更新地址（version.json 或 GitHub releases/latest API） */
     var updateUrl: String
-        get() = sp.getString("update_url", DEFAULT_UPDATE_URL) ?: ""
+        get() = sp.getString("update_url", null) ?: com.ggaag.filmbox.BuildConfig.UPDATE_REPO.let { if (it.isBlank()) DEFAULT_UPDATE_URL else "https://github.com/$it" }
         set(v) { sp.edit().putString("update_url", v.trim()).apply() }
     var updateLastCheck: Long
         get() = sp.getLong("update_last", 0)
         set(v) { sp.edit().putLong("update_last", v).apply() }
-    var updateIgnored: Int
-        get() = sp.getInt("update_ignored", 0)
-        set(v) { sp.edit().putInt("update_ignored", v).apply() }
+    /** 用户点了「忽略此版本」的版本名 */
+    var updateIgnored: String
+        get() = sp.getString("update_ignored_name", "") ?: ""
+        set(v) { sp.edit().putString("update_ignored_name", v).apply() }
+    /** GitHub 下载加速前缀（可选），例如 https://ghfast.top/ ，国内直连 github.com 慢时用 */
+    var updateMirror: String
+        get() = sp.getString("update_mirror", "") ?: ""
+        set(v) { sp.edit().putString("update_mirror", v.trim()).apply() }
     var updateAuto: Boolean
         get() = sp.getBoolean("update_auto", true)
         set(v) { sp.edit().putBoolean("update_auto", v).apply() }
@@ -215,10 +220,6 @@ object Store {
     var vaultAutoLock: Boolean
         get() = sp.getBoolean("vault_autolock", true)
         set(v) { sp.edit().putBoolean("vault_autolock", v).apply() }
-    /** 快速加密后在后台补全成完整加密 */
-    var vaultFullSeal: Boolean
-        get() = sp.getBoolean("vault_fullseal", true)
-        set(v) { sp.edit().putBoolean("vault_fullseal", v).apply() }
     /** 离开 App 多少秒后上锁（0 = 立即） */
     var vaultLockDelay: Int
         get() = sp.getInt("vault_lock_delay", 0)
