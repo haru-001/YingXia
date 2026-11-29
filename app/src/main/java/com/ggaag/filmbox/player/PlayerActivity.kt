@@ -202,7 +202,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        applyOrientation()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // 去广告提示：同一集只提示一次
         var adToastFor = -1
@@ -224,7 +224,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 if (castDevice.value == null) engine?.let { e -> pos.longValue = e.position; dur.longValue = e.duration; buf.longValue = e.buffered }
                 checkOutro()
                 if (sleepAt.longValue > 0 && System.currentTimeMillis() >= sleepAt.longValue) {
-                    sleepAt.longValue = 0; engine?.pause(); flash("⏰ 定时关闭：已暂停播放")
+                    sleepAt.longValue = 0; sleepNow("⏰ 定时关闭：已暂停播放")
                 }
                 if (System.currentTimeMillis() - lastSave > 5000) { saveProgress(); lastSave = System.currentTimeMillis() }
                 delay(500)
@@ -246,6 +246,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         ?: ("n|" + item.localName.ifBlank { item.title }.substringBeforeLast('.').replace(Regex("\\d+"), "#"))
     internal var outroDone = -1
     internal fun checkOutro() {
+        if (PlayQueue.isLive) return
         val e = engine ?: return
         if (castDevice.value != null || !e.isPlaying) return
         val item = currentItem() ?: return
@@ -353,6 +354,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             renderer?.config = vr.value; needRecenter = true; updateSensor()
         }
         loadJob?.cancel()
+        if (PlayQueue.isLive) { liveLine = 0; loadJob = lifecycleScope.launch { playLive(item) }; return }
         loadJob = lifecycleScope.launch {
             var startAt = start
             val mem = memKey(item)
@@ -387,6 +389,39 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     }
     internal var currentSpec: MediaSpec? = null
     internal val switchedFor = HashSet<String>()
+
+    // ---------------- 直播
+    internal var liveLine by mutableIntStateOf(0)
+    internal var liveOkMarked = false
+    /** 直播：电视台按线路顺序播（放不了 onError 里换下一条）；平台房间每次现取地址 */
+    internal suspend fun playLive(item: PlayQueue.Item) {
+        liveOkMarked = false
+        val spec = if (item.live == "tv") {
+            val u = item.lines.getOrNull(liveLine) ?: item.url
+            status.value = if (item.lines.size > 1) "线路 ${liveLine + 1}/${item.lines.size}，正在连接…" else "正在连接…"
+            val (url, h) = com.ggaag.filmbox.data.Live.split(u)
+            MediaSpec(url, h, item.title)
+        } else {
+            status.value = "正在获取直播地址…"
+            val p = runCatching { com.ggaag.filmbox.data.LivePlatform.resolve(item.live, item.url) }
+                .getOrElse { error.value = it.message ?: "获取直播地址失败"; buffering.value = false; return }
+            MediaSpec(p.url, p.headers, item.title)
+        }
+        currentSpec = spec; currentStart = 0
+        engine?.load(spec, 0)
+    }
+    /** 直播放不了：电视台换下一条线路；都不行才报错 */
+    internal fun liveNextLine(msg: String, manual: Boolean = false): Boolean {
+        val item = currentItem() ?: return false
+        if (item.live != "tv" || item.lines.size < 2) return false
+        if (!manual) item.lines.getOrNull(liveLine)?.let { com.ggaag.filmbox.data.Live.markBad(it) }
+        if (liveLine + 1 >= item.lines.size) { if (!manual) return false; liveLine = -1 }
+        liveLine++
+        flash(if (manual) "换到线路 ${liveLine + 1}/${item.lines.size}" else "线路 $liveLine 放不了，换线路 ${liveLine + 1}")
+        error.value = null; buffering.value = true
+        loadJob?.cancel(); loadJob = lifecycleScope.launch { playLive(item) }
+        return true
+    }
 
     /** 当前片源这一集放不了：去其它片源找同名同集，找到就从当前进度接着播 */
     internal fun autoSwitchSource(fromPos: Long): Boolean {
@@ -456,6 +491,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         dmJob?.cancel(); dmRaw = emptyList(); dmMatch.value = null; danmuView?.setData(emptyList()); dmCount.intValue = 0
         if (!Danmaku.enabled) { dmStatus.value = "弹幕已关闭"; return }
         if (item.url.startsWith("vault://")) { dmStatus.value = "私密空间不加载弹幕"; return }
+        if (PlayQueue.isLive) { dmStatus.value = "直播不加载弹幕"; return }
         val key = dmKey(item)
         danmuView?.offsetMs = Danmaku.offset(key)
         dmStatus.value = "正在匹配弹幕…"
@@ -526,6 +562,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     internal fun memKey(item: PlayQueue.Item): String = PlayQueue.vod?.let { "o|${it.siteKey}|${it.id}|${item.key.ifBlank { item.url }}" } ?: "l|${item.url}"
 
     internal fun saveProgress() {
+        if (PlayQueue.isLive) return
         val e = engine ?: return
         val item = currentItem() ?: return
         if (e.position <= 0 || currentSpec == null) return
@@ -540,9 +577,10 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         if (playing && castDevice.value != null) { engine?.pause(); return@runOnUiThread }
         this.buffering.value = buffering; this.playing.value = playing
         if (playing) error.value = null
+        if (playing && PlayQueue.isLive && !liveOkMarked) { liveOkMarked = true; currentItem()?.lines?.getOrNull(liveLine)?.let { com.ggaag.filmbox.data.Live.markOk(it) } }
         if (ended) {
             currentItem()?.let { Store.clearPosition(memKey(it)) }
-            if (sleepEndOfEp.value) { sleepEndOfEp.value = false; flash("⏰ 本集已播完，定时关闭"); return@runOnUiThread }
+            if (sleepEndOfEp.value) { sleepEndOfEp.value = false; sleepNow("⏰ 本集已播完，定时关闭"); return@runOnUiThread }
             if (Store.autoNext && index.intValue < PlayQueue.items.size - 1) playIndex(index.intValue + 1, 0)
         }
         if (inPip.value) updatePipParams()
@@ -550,11 +588,13 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     override fun onVideoSize(w: Int, h: Int) = runOnUiThread {
         val first = videoW.intValue != w || videoH.intValue != h
         videoW.intValue = w; videoH.intValue = h; renderer?.videoW = w; renderer?.videoH = h; glView?.requestRender()
+        if (Store.rotateMode == 0) applyOrientation()
         // 没有任何线索但分辨率很像 VR（2:1 或 1:1 的 4K+）→ 提示一下
         if (first && !vrSaved && !vr.value.isVr && w >= 3840 && (w == h * 2 || w == h))
             Toast.makeText(this, "这个视频分辨率像 VR 片源，可在右上角「VR」里选择模式", Toast.LENGTH_LONG).show()
     }
     override fun onError(msg: String, fallback: Boolean) = runOnUiThread {
+        if (PlayQueue.isLive && liveNextLine(msg)) return@runOnUiThread
         val spec = currentSpec
         if (fallback && Vlc.available && !triedVlc && engine is ExoEngine && spec != null) {
             triedVlc = true
@@ -603,6 +643,32 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         if (wasInPip) { wasInPip = false; closedPip(); return }
         if (!bgServiceOn) engine?.pause()
     }
+    /** 定时关闭到点：暂停；如果是在后台/小窗里放着，顺便关掉后台播放和播放页，省电 */
+    internal fun sleepNow(msg: String) {
+        engine?.pause(); saveProgress()
+        val foreground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && !inPip.value
+        if (foreground) flash(msg) else { stopBg(); finish() }
+    }
+
+    // ---------------- 屏幕方向 / 旋转
+    internal val rotateNames = listOf("自动", "横屏", "竖屏", "重力")
+    internal val rotateMode = mutableIntStateOf(Store.rotateMode)
+    internal fun applyOrientation() {
+        if (com.ggaag.filmbox.ui.isTv(this)) return            // 电视不转
+        requestedOrientation = when (rotateMode.intValue) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            3 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            else -> if (videoH.intValue > videoW.intValue && videoW.intValue > 0) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+    internal fun setRotate(m: Int) { rotateMode.intValue = m; Store.rotateMode = m; applyOrientation() }
+    /** 顶栏旋转按钮：横竖屏直接互换（锁定在换过去的方向） */
+    internal fun toggleRotate() {
+        val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        setRotate(if (portrait) 1 else 2); flash(if (portrait) "已切换到横屏" else "已切换到竖屏")
+    }
+
     internal fun canBackground() = castDevice.value == null && currentItem()?.url?.startsWith("vault://") != true
     internal fun startBg() { bgServiceOn = true; PlaybackService.start(this) }
     internal fun stopBg() { if (bgServiceOn) { bgServiceOn = false; PlaybackService.stop(this) } }
@@ -967,7 +1033,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PillButton("重试") { playIndex(index.intValue, pos.longValue) }
                         if (Vlc.available) PillButton("换 ${if (engine.isVlc) "Exo" else "VLC"} 内核") { playIndex(index.intValue, pos.longValue, forceVlcArg = !engine.isVlc) }
-                        if (PlayQueue.items.size > 1) PillButton("选集") { panel = "eps"; showControls = true }
+                        if (PlayQueue.isLive && (currentItem()?.lines?.size ?: 0) > liveLine + 1) PillButton("换线路") { liveNextLine("", manual = true) }
+                        if (PlayQueue.items.size > 1) PillButton(if (PlayQueue.isLive) "换台" else "选集") { panel = "eps"; showControls = true }
                         if (!PlayQueue.isLocal && PlayQueue.vod != null) PillButton("换源") { switchedFor.clear(); autoSwitchSource(pos.longValue) }
                     }
                 }
@@ -1024,12 +1091,14 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                         }
                         if (sleepAt.longValue > 0 || sleepEndOfEp.value) {
                             val left = ((sleepAt.longValue - System.currentTimeMillis()) / 60000 + 1).coerceAtLeast(1)
-                            Text(if (sleepEndOfEp.value) "⏰ 本集后" else "⏰ ${left}分", color = C.Gold, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { panel = "more" }.padding(horizontal = 8.dp, vertical = 4.dp))
+                            Text(if (sleepEndOfEp.value) "⏰ 本集后" else "⏰ ${left}分", color = C.Gold, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { panel = "sleep" }.padding(horizontal = 8.dp, vertical = 4.dp))
                         }
                         if (!vrc.isVr) TopIcon(Icons.Default.PhotoCamera, Color.White) { screenshot() }
                         if (Build.VERSION.SDK_INT >= 26) TopIcon(Icons.Default.PictureInPictureAlt, Color.White) { enterPip() }
                         TopIcon(Icons.Default.Cast, if (castDevice.value != null) C.Accent else Color.White) { panel = "cast" }
                         TopIcon(Icons.Default.ViewInAr, if (vrc.isVr) C.Accent else Color.White) { panel = "vr" }
+                        if (!keyMode.value) TopIcon(Icons.Default.ScreenRotation, Color.White) { toggleRotate() }
+                        TopIcon(Icons.Default.Bedtime, if (sleepAt.longValue > 0 || sleepEndOfEp.value || Store.bgAudio) C.Accent else Color.White) { panel = "sleep" }
                         TopIcon(Icons.Default.Tune, Color.White) { panel = "more" }
                         Spacer(Modifier.width(6.dp))
                         ClockBattery()
@@ -1070,7 +1139,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                             Spacer(Modifier.weight(1f))
                             TextChip(if (speed.floatValue == 1f) "倍速" else "${speed.floatValue}x", if (speed.floatValue != 1f) C.Accent else Color.White) { panel = "speed" }
                             TextChip(listOf("适应", "填充", "拉伸", "16:9", "4:3")[scaleMode.intValue]) { scaleMode.intValue = (scaleMode.intValue + 1) % 5 }
-                            if (PlayQueue.items.size > 1) TextChip("选集", C.Gold) { panel = "eps" }
+                            if (PlayQueue.isLive && (currentItem()?.lines?.size ?: 0) > 1) TextChip("线路${liveLine + 1}/${currentItem()?.lines?.size}") { liveNextLine("", manual = true) }
+                            if (PlayQueue.items.size > 1) TextChip(if (PlayQueue.isLive) "换台" else "选集", C.Gold) { panel = "eps" }
                         }
                     }
                 }
@@ -1141,6 +1211,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                         "speed" -> SpeedPanel { speed.floatValue = it; engine?.setSpeed(it); Store.defaultSpeed = it; panel = "" }
                         "vr" -> VrPanel()
                         "more" -> MorePanel()
+                        "sleep" -> SleepPanel()
                         "cast" -> CastPanel { panel = "" }
                         "danmu" -> DanmuPanel()
                     }

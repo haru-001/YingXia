@@ -113,7 +113,7 @@ private val PlayerActivity.self get() = this
     val order = remember(reverse) { PlayQueue.items.indices.toList().let { if (reverse) it.reversed() else it } }
     val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState(initialFirstVisibleItemIndex = order.indexOf(index.intValue).coerceAtLeast(0))
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("选集 · ${PlayQueue.items.size}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text((if (PlayQueue.isLive) "频道 · " else "选集 · ") + "${PlayQueue.items.size}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         Text(if (reverse) "倒序 ↑" else "正序 ↓", color = C.Sub, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
             reverse = !reverse; v?.let { Store.setEpReverse(it.siteKey, it.id, reverse) }
         }.padding(horizontal = 10.dp, vertical = 6.dp))
@@ -264,15 +264,6 @@ private val PlayerActivity.self get() = this
         }
         SectionLabel("画面比例（全局记住）")
         ChipRow(listOf("适应", "填充", "拉伸", "16:9", "4:3"), scaleMode.intValue) { scaleMode.intValue = it }
-        SectionLabel("定时关闭" + when { sleepEndOfEp.value -> "：播完本集停止"; sleepAt.longValue > 0 -> "：${((sleepAt.longValue - System.currentTimeMillis()) / 60000 + 1).coerceAtLeast(1)} 分钟后暂停"; else -> "" })
-        val sleepOpts = listOf(0, -1, 15, 30, 45, 60, 90)
-        val sleepSel = when { sleepEndOfEp.value -> 1; sleepAt.longValue > 0 -> -1; else -> 0 }
-        ChipRow(listOf("关闭", "播完本集", "15分", "30分", "45分", "60分", "90分"), sleepSel) { i ->
-            val m = sleepOpts[i]
-            sleepEndOfEp.value = m == -1
-            sleepAt.longValue = if (m > 0) System.currentTimeMillis() + m * 60_000L else 0L
-            flash(when { m == 0 -> "已取消定时关闭"; m == -1 -> "本集播完后暂停"; else -> "$m 分钟后暂停播放" })
-        }
         SectionLabel("双击屏幕")
         var dts by remember { mutableStateOf(Store.doubleTapSeek) }
         ChipRow(listOf("左快退·中暂停·右快进", "只暂停/播放"), if (dts) 0 else 1) { dts = it == 0; Store.doubleTapSeek = dts }
@@ -280,13 +271,9 @@ private val PlayerActivity.self get() = this
         var step by remember { mutableIntStateOf(Store.seekStepSec) }
         val steps = listOf(5, 10, 15, 30)
         ChipRow(steps.map { "${it}秒" }, steps.indexOf(step).coerceAtLeast(0)) { step = steps[it]; Store.seekStepSec = step }
-        SectionLabel("离开 App 时")
-        var pip by remember { mutableStateOf(Store.autoPip) }
-        ChipRow(listOf("自动小窗播放", "不自动小窗"), if (pip) 0 else 1) { pip = it == 0; Store.autoPip = pip }
-        Spacer(Modifier.height(8.dp))
-        var bga by remember { mutableStateOf(Store.bgAudio) }
-        ChipRow(listOf("后台/锁屏继续播放声音", "后台暂停"), if (bga) 0 else 1) { bga = it == 0; Store.bgAudio = bga }
-        Text("小窗需要 Android 8.0+；关掉小窗时如果开了后台播放，会继续放声音，通知栏/锁屏可控制。私密视频、投屏、VR 不支持。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        SectionLabel("屏幕方向")
+        ChipRow(rotateNames, rotateMode.intValue) { setRotate(it) }
+        Text("自动：竖着拍的视频竖屏放，其它横屏。顶栏的旋转按钮可以临时横竖互换。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         currentSpec?.let { s ->
             SectionLabel("播放地址")
             Text(s.uri.take(200), color = C.Sub, fontSize = 11.sp)
@@ -545,3 +532,30 @@ internal fun PlayerActivity.waitSpecThenCast(d: CastDevice) {
     }
 }
 
+
+
+/** 定时关闭 + 小窗 + 后台播放：顶栏月亮按钮打开 */
+@Composable internal fun PlayerActivity.SleepPanel() {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Text("定时与后台", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        SectionLabel("定时关闭" + when { sleepEndOfEp.value -> "：播完本集停止"; sleepAt.longValue > 0 -> "：${((sleepAt.longValue - System.currentTimeMillis()) / 60000 + 1).coerceAtLeast(1)} 分钟后停止"; else -> "" })
+        val sleepOpts = listOf(0, -1, 15, 30, 45, 60, 90, 120)
+        val sleepSel = when { sleepEndOfEp.value -> 1; sleepAt.longValue > 0 -> -1; else -> 0 }
+        ChipRow(listOf("关闭", "播完本集", "15分", "30分", "45分", "60分", "90分", "120分"), sleepSel) { i ->
+            val m = sleepOpts[i]
+            sleepEndOfEp.value = m == -1
+            sleepAt.longValue = if (m > 0) System.currentTimeMillis() + m * 60_000L else 0L
+            flash(when { m == 0 -> "已取消定时关闭"; m == -1 -> "本集播完后停止"; else -> "$m 分钟后停止播放" })
+        }
+        Text("到点暂停；如果是在后台或小窗里播放，会顺便关掉播放页。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        SectionLabel("画中画（小窗）")
+        var pip by remember { mutableStateOf(Store.autoPip) }
+        ChipRow(listOf("按 Home 自动小窗", "不自动"), if (pip) 0 else 1) { pip = it == 0; Store.autoPip = pip }
+        Spacer(Modifier.height(8.dp))
+        PillButton("现在进入小窗") { if (enterPip()) panelS.value = "" }
+        SectionLabel("后台播放")
+        var bga by remember { mutableStateOf(Store.bgAudio) }
+        ChipRow(listOf("后台/锁屏继续放声音", "离开就暂停"), if (bga) 0 else 1) { bga = it == 0; Store.bgAudio = bga }
+        Text("小窗需要 Android 8.0+。关掉小窗或锁屏时，开了后台播放会继续放声音，通知栏、锁屏、耳机键都能控制。私密视频、投屏、VR 不支持。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}

@@ -71,7 +71,7 @@ class MainActivity : FragmentActivity() {
 object PendingNav { val route = kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }
 
 object Routes {
-    const val HOME = "home"; const val SEARCH = "search"; const val DL = "downloads"; const val LOCAL = "local"; const val MINE = "mine"
+    const val HOME = "home"; const val LIVE = "live"; const val SEARCH = "search"; const val DL = "downloads"; const val LOCAL = "local"; const val MINE = "mine"
     const val DETAIL = "detail/{site}/{id}"; const val SOURCES = "sources"; const val HISTORY = "history"; const val FAVS = "favs"; const val SETTINGS = "settings"; const val HUB = "hub"
     fun detail(site: String, id: String) = "detail/${Uri.encode(site)}/${Uri.encode(id)}"
     fun search(q: String = "") = if (q.isEmpty()) SEARCH else "$SEARCH?q=${Uri.encode(q)}"
@@ -80,6 +80,7 @@ object Routes {
 private data class Tab(val route: String, val label: String, val on: ImageVector, val off: ImageVector)
 private val tabs = listOf(
     Tab(Routes.HOME, "首页", Icons.Filled.Home, Icons.Outlined.Home),
+    Tab(Routes.LIVE, "直播", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
     Tab(Routes.LOCAL, "本地", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
     Tab(Routes.DL, "下载", Icons.Filled.Download, Icons.Outlined.Download),
     Tab(Routes.MINE, "我的", Icons.Filled.Person, Icons.Outlined.Person),
@@ -130,6 +131,7 @@ fun AppRoot() {
                 else androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) + androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(240)) { it / 6 }
             }) {
             composable(Routes.HOME) { HomeScreen(nav) }
+            composable(Routes.LIVE) { LiveScreen(nav) }
             composable(Routes.SEARCH + "?q={q}", arguments = listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) {
                 SearchScreen(nav, it.arguments?.getString("q").orEmpty())
             }

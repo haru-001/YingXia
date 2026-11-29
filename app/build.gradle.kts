@@ -17,10 +17,10 @@ android {
         minSdk = 21
         targetSdk = 34
         // 版本号：本地编译就是下面两个值；GitHub Actions 编译时自动带上构建序号，每次编译都不一样、只增不减：
-        //   versionName 4.2.0 → 4.2.<第几次构建>，versionCode 18 → 18 * 10000 + 构建序号
-        // 要升大版本就改这里的 18 / "4.2.0"（例如 19 / "4.3.0"），之后的编译号自动接着往上走。
-        val baseCode = 18
-        val baseName = "4.2.0"
+        //   versionName 4.3.0 → 4.3.<第几次构建>，versionCode 19 → 19 * 10000 + 构建序号
+        // 每次发新功能版本就改这里（4.2.0/18 → 4.3.0/19 → …），之后 CI 的编译号自动接着往上走。
+        val baseCode = 19
+        val baseName = "4.3.0"
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = if (run != null) baseCode * 10000 + run else baseCode
         versionName = if (run != null) baseName.substringBeforeLast('.') + "." + run else baseName
@@ -44,7 +44,7 @@ android {
             buildConfigField("boolean", "TV", "true")
         }
     }
-    // 安装包文件名：YingXia_v4.2.37_Phone.apk / YingXia_v4.2.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
+    // 安装包文件名：YingXia_v4.3.37_Phone.apk / YingXia_v4.3.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
     applicationVariants.all {
         val v = this
         outputs.all {

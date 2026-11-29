@@ -337,4 +337,7 @@ object Store {
         get() = sp.getBoolean("auto_pip", true); set(v) { sp.edit().putBoolean("auto_pip", v).apply() }
     var bgAudio: Boolean
         get() = sp.getBoolean("bg_audio", false); set(v) { sp.edit().putBoolean("bg_audio", v).apply() }
+    /** 播放页屏幕方向：0 按视频自动（竖屏视频竖着放）1 横屏 2 竖屏 3 跟随重力（四个方向） */
+    var rotateMode: Int
+        get() = sp.getInt("rotate_mode", 0); set(v) { sp.edit().putInt("rotate_mode", v).apply() }
 }
