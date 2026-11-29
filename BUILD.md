@@ -89,6 +89,31 @@
 - 跨分区或没有「所有文件访问」权限时，先原样复制进库，再同样只加密这几块。
 - 封面：Android 8.1+ 直接解码 480 宽的小图。批量导入时，同分区的同时处理 4 个。
 
+### 手机版 / 电视盒子版
+- 不再按 CPU 分包，改为两个 flavor：
+  - `phone`：arm64-v8a，界面自动识别，文件名 `YingXia_v4.2.37_Phone.apk`。
+  - `tv`：armeabi-v7a，32 位和 64 位盒子都能装，默认大屏界面，文件名 `YingXia_v4.2.37_TV.apk`。
+- 两个包的包名、签名相同，可以互相覆盖安装。在线升级时，手机版只选 Phone 包，电视版只选 TV 包。
+- 文件名不用中文，因为 GitHub Release 会把中文文件名改掉。
+- 本地编译：`gradle assemblePhoneRelease` / `assembleTvRelease`，或者 `assembleRelease` 两个一起编。
+
+### 图标
+- 重新设计了图标：深紫到黑的渐变底，橙红渐变的「匚」形框，中间是播放键。新增 TV 横幅「影匣 · YingXia · by haru」。
+- 自适应图标改用 PNG 图层，不再用带渐变的矢量图。以前部分文件管理器、安装器解析 APK 时，渲染不了矢量渐变，显示为空白图标；现在 mdpi 到 xxxhdpi 每档都有方形和圆形 PNG。
+
+### 主题
+- 设置 → 界面 → 主题，共 7 套：落日橙、樱花粉、深海蓝、薄荷绿、暮光紫、香槟金、纯黑 OLED。点一下立即生效，不用重启。
+- 实现方式：`C.*` 全部改成读 Compose 状态的 getter，切换时所有界面自动重组；导航栏和窗口底色同步跟着变。
+- 只提供深色主题：播放页、海报遮罩上大量白字，用浅色底会看不清。
+
+### 作者
+- 作者 haru：写进 `BuildConfig.AUTHOR`，「我的」页底部显示「版本 x · by haru」。
+
+### 编译提速
+- 单元测试和打包合成一次 gradle 调用，只启动、配置一次。
+- 单元测试改跑 release 变体（`testPhoneReleaseUnitTest`），和打包共用同一份 Kotlin 编译结果，不再 debug、release 各编译一遍。
+- 开启 `org.gradle.caching`、`org.gradle.parallel`；setup-gradle 会缓存依赖和构建缓存，第二次起明显更快。
+
 ### 版本号自动递增
 - GitHub Actions 编译时版本号自动加上构建序号：versionName `4.2.0` → `4.2.<第几次构建>`，versionCode `18` → `18*10000+构建序号`。每次编译都是新版本，Release tag 为 `v4.2.<序号>`，App 在线升级能检查到。
 - 本地编译仍是 `4.2.0` / `18`。要升大版本，改 `app/build.gradle.kts` 里的 `baseCode` / `baseName`。

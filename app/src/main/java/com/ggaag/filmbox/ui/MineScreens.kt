@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -73,7 +74,7 @@ fun MineScreen(nav: NavHostController) {
             if (Store.vaultEntryVisible) { val ctx = LocalContext.current; MineRow(Icons.Default.Lock, "私密空间") { com.ggaag.filmbox.vault.VaultActivity.open(ctx) } }
         }
         Spacer(Modifier.height(20.dp))
-        Text("版本 ${BuildConfig.VERSION_NAME} · 检查更新", color = C.Dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)).clickable { nav.navigate(Routes.SETTINGS) }.padding(8.dp))
+        Text("版本 ${BuildConfig.VERSION_NAME}${if (BuildConfig.TV) " 电视版" else ""} · by ${BuildConfig.AUTHOR} · 检查更新", color = C.Dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)).clickable { nav.navigate(Routes.SETTINGS) }.padding(8.dp))
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -355,6 +356,7 @@ fun SettingsScreen(nav: NavHostController) {
         }
         Text("界面", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            ThemePicker()
             var mode by remember { mutableIntStateOf(Store.uiMode) }
             val names = listOf("自动识别", "手机界面", "电视界面")
             MineRow(Icons.Default.Tv, "界面模式：${names[mode]}", "自动识别：电视/盒子用横版大屏界面（左侧导航 + 海报墙）。重启 App 生效") {
@@ -467,3 +469,31 @@ private fun BackupSettings() {
     }
 }
 
+
+
+/** 主题选择：一排色块，点一下立即生效，不用重启 */
+@Composable
+private fun ThemePicker() {
+    val cur = C.palette
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text("主题：${cur.name}", color = C.Text, fontSize = 15.sp)
+        Spacer(Modifier.height(10.dp))
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(Themes.all.size, key = { Themes.all[it].id }) { i ->
+                val t = Themes.all[i]
+                val sel = t.id == cur.id
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { C.setTheme(t) }.padding(4.dp)) {
+                    Box(Modifier.size(46.dp).clip(androidx.compose.foundation.shape.CircleShape).background(t.bg)
+                        .border(if (sel) 2.5.dp else 1.dp, if (sel) t.accent else Color(0x33FFFFFF), androidx.compose.foundation.shape.CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(26.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(t.accent, t.accent2))))
+                        if (sel) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(t.name, color = if (sel) C.Text else C.Sub, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}

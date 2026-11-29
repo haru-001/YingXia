@@ -156,7 +156,7 @@ object Store {
     /** 播放 m3u8 时自动剔除插播广告切片 */
     /** 界面模式：0 自动识别 1 手机 2 电视 */
     var uiMode: Int
-        get() = sp.getInt("ui_mode", 0)
+        get() = sp.getInt("ui_mode", if (com.ggaag.filmbox.BuildConfig.TV) 2 else 0)   // 电视盒子版默认大屏界面
         set(v) { sp.edit().putInt("ui_mode", v).apply() }
     /** 检查更新地址（version.json 或 GitHub releases/latest API） */
     var updateUrl: String

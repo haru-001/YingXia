@@ -28,6 +28,29 @@ android {
         // 应用内更新默认查的 GitHub 仓库（用户/仓库）。GitHub Actions 里自动取当前仓库，本地编译可用 -PupdateRepo=用户/仓库 指定
         val repo = (project.findProperty("updateRepo") as String?) ?: System.getenv("GITHUB_REPOSITORY") ?: ""
         buildConfigField("String", "UPDATE_REPO", "\"$repo\"")
+        buildConfigField("String", "AUTHOR", "\"haru\"")
+    }
+    // 两个包：手机版（arm64，绝大多数手机）和电视盒子版（armv7，32/64 位盒子都能装，默认大屏界面）。包名、签名相同
+    flavorDimensions += "device"
+    productFlavors {
+        create("phone") {
+            dimension = "device"; isDefault = true
+            ndk { abiFilters += "arm64-v8a" }
+            buildConfigField("boolean", "TV", "false")
+        }
+        create("tv") {
+            dimension = "device"
+            ndk { abiFilters += "armeabi-v7a" }
+            buildConfigField("boolean", "TV", "true")
+        }
+    }
+    // 安装包文件名：YingXia_v4.2.37_Phone.apk / YingXia_v4.2.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
+    applicationVariants.all {
+        val v = this
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "YingXia_v${v.versionName}_${if (v.flavorName == "tv") "TV" else "Phone"}${if (v.buildType.name == "debug") "_debug" else ""}.apk"
+        }
     }
     // 没有 keystore.properties（比如 GitHub 上没配 Secrets）时用调试签名出包，至少能装上测试；
     // 注意调试签名的包不能覆盖安装正式版，应用内更新也会因签名不一致拒绝
@@ -59,15 +82,6 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests.isReturnDefaultValues = true; unitTests.all { it.maxHeapSize = "2g" } }
-    // 按 CPU 分包：libvlc 两套原生库占了大头，分开后每个安装包只带自己那套
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
-        }
-    }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
         jniLibs { useLegacyPackaging = true }

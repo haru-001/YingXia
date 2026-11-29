@@ -27,7 +27,7 @@ object CrashLog {
         val sw = StringWriter(); e.printStackTrace(PrintWriter(sw))
         val time = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         File(dir, "crash-$time.txt").writeText(buildString {
-            appendLine("影匣 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("影匣 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${if (BuildConfig.TV) "TV" else "Phone"}")
             appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL} · ${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("线程：${t.name}")
             appendLine(); append(sw)

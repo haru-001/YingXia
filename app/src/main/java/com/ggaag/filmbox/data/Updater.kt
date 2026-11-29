@@ -20,12 +20,14 @@ import java.security.MessageDigest
  *     GitHub Actions 编译的包会自动填上自己的仓库，打 v4.2.0 这样的 tag 发布后，App 就能检查到。
  *     先走 api.github.com（带更新说明）；被限流或连不上时，改用 github.com/…/releases/latest 跳转拿到 tag，按文件名拼下载地址。
  *     可选「下载加速前缀」（如 https://ghfast.top/），国内直连 github.com 慢时用。
- *  2) 自建 version.json：{"versionCode":18,"versionName":"4.2.0","apk":"x.apk","apk_arm64":"…","apk_armv7":"…","notes":"…","force":false,"sha256":"可选"}
+ *  2) 自建 version.json：{"versionCode":18,"versionName":"4.2.0","apk_phone":"…","apk_tv":"…","notes":"…","force":false,"sha256":"可选"}
+ *  手机版只认文件名带 Phone 的包，电视盒子版只认带 TV 的包，不会装错。
  */
 object Updater {
     data class Info(val code: Int, val name: String, val apk: String, val notes: String, val force: Boolean, val sha256: String, val size: Long)
 
-    private val arm64 get() = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+    private val tv get() = BuildConfig.TV
+    private val tag get() = if (tv) "TV" else "Phone"
 
     /** "用户/仓库"、"https://github.com/用户/仓库/…"、"https://api.github.com/repos/用户/仓库/…" → "用户/仓库"；不是 GitHub 返回 null */
     fun githubRepo(url: String): String? {
@@ -49,7 +51,7 @@ object Updater {
                 require(url.startsWith("http")) { "更新地址不对：填 GitHub 仓库或 version.json 地址" }
                 val j = JSONObject(fetch(url))
                 Info(j.optInt("versionCode", j.optInt("code")), j.optString("versionName", j.optString("name")),
-                    resolve(url, j.optString(if (arm64) "apk_arm64" else "apk_armv7").ifBlank { j.optString("apk", j.optString("url")) }),
+                    resolve(url, j.optString(if (tv) "apk_tv" else "apk_phone").ifBlank { j.optString(if (tv) "apk_armv7" else "apk_arm64") }.ifBlank { j.optString("apk", j.optString("url")) }),
                     j.optString("notes", j.optString("changelog")), j.optBoolean("force"), j.optString("sha256").lowercase(), j.optLong("size"))
             }
             Store.updateLastCheck = System.currentTimeMillis()
@@ -72,7 +74,7 @@ object Updater {
                 .use { r -> r.header("Location")?.substringAfterLast("/tag/", "")?.takeIf { it.isNotBlank() } }
         }.getOrNull() ?: throw api.exceptionOrNull() ?: IllegalStateException("仓库里还没有发布 Release")
         val name = tag.removePrefix("v").substringBefore('+').substringBefore('(')
-        val apk = "https://github.com/$repo/releases/download/$tag/YingXia-$name-${if (arm64) "arm64" else "armv7"}.apk"
+        val apk = "https://github.com/$repo/releases/download/$tag/YingXia_v${name}_${this.tag}.apk"
         return Info(codeOf(tag, name), name, apk, "", false, "", 0)
     }
 
@@ -80,8 +82,8 @@ object Updater {
         val tag = j.optString("tag_name")
         val a = j.getJSONArray("assets")
         val apks = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("name").endsWith(".apk") }
-        fun abiOk(n: String) = if (arm64) "arm64" in n else ("armv7" in n || "armeabi" in n || "v7a" in n)
-        val apk = apks.firstOrNull { abiOk(it.optString("name").lowercase()) } ?: apks.firstOrNull() ?: error("Release 里没有 APK")
+        fun mine(n: String) = if (tv) ("_tv" in n || "-tv" in n || "armv7" in n) else ("_phone" in n || "-phone" in n || "arm64" in n)
+        val apk = apks.firstOrNull { mine(it.optString("name").lowercase()) } ?: error("Release 里没有${if (tv) "电视盒子" else "手机"}版的安装包")
         val name = tag.removePrefix("v").substringBefore('+').substringBefore('(')
         return Info(codeOf(tag, name), name, apk.optString("browser_download_url"), j.optString("body"), false, "", apk.optLong("size"))
     }

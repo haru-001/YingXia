@@ -1,4 +1,4 @@
-# 影匣自动构建：跑单元测试，出 arm64 / armv7 两个 APK，并自动发布到 Releases。
+# 影匣自动构建：跑单元测试，出手机版、电视盒子版两个 APK，并自动发布到 Releases。
 #
 # 什么时候发布 Release：
 #   - 推送到 main / master，或在 Actions 页面点「Run workflow」：版本号自动 = baseName 前两段 + 构建序号（4.2.0 → 4.2.37），
@@ -51,24 +51,18 @@ jobs:
           printf "%s" "$KS" | tr -d ' \r\n' | base64 -d > filmbox.jks
           printf 'storeFile=filmbox.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$SP" "${KA:-filmbox}" "$KP" > keystore.properties
 
-      - name: 单元测试（SealV2 加密格式、ChaCha20 测试向量）
-        run: gradle :app:testDebugUnitTest --no-daemon
+      # 测试和打包放在同一次 gradle 里：只启动一次、只配置一次；单元测试跑 release 变体，和打包共用同一份 Kotlin 编译结果
+      - name: 单元测试 + 编译（手机版 / 电视盒子版）
+        run: gradle :app:testPhoneReleaseUnitTest :app:assembleRelease --no-daemon --build-cache
 
-      - name: 编译 release
-        run: gradle :app:assembleRelease --no-daemon
-
-      - name: 整理文件名
+      - name: 收集安装包
         id: ver
         run: |
           mkdir dist
-          # 和 app/build.gradle.kts 的算法一致：baseName 去掉最后一段 + 构建序号
           BASE=$(grep 'val baseName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
           V="${BASE%.*}.${GITHUB_RUN_NUMBER}"
           echo "v=$V" >> "$GITHUB_OUTPUT"
-          for f in $(find app/build/outputs/apk -path '*release*' -name '*.apk'); do
-            n=$(basename "$f" .apk | sed 's/^app-//; s/-release.*$//; s/arm64-v8a/arm64/; s/armeabi-v7a/armv7/')
-            cp "$f" "dist/YingXia-$V-$n.apk"
-          done
+          find app/build/outputs/apk -path '*release*' -name '*.apk' -exec cp {} dist/ \;
           ls -l dist
           test -n "$(ls dist/*.apk 2>/dev/null)" || { echo "::error::没有找到编译出的 APK"; exit 1; }
 

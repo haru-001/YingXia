@@ -1,5 +1,7 @@
 # 影匣 FilmBox
 
+作者：**haru**
+
 一个给自己用的 Android 影视播放器：聚合搜索、在线播放、下载、投屏，再加一个真正能放心用的私密空间。
 手机、平板、电视盒子都能用，最低支持 Android 5.0。
 
@@ -46,6 +48,9 @@
 - 加密文件可直接播放。本地解密服务只监听 127.0.0.1，地址带随机 token，上锁后立即失效。
 - 不做断电保护：加密或还原的那一瞬间断电，那个文件可能损坏。
 
+### 外观
+- 七套深色主题：落日橙、樱花粉、深海蓝、薄荷绿、暮光紫、香槟金、纯黑 OLED。在设置 → 界面里点一下，立即生效。
+
 ### 备份与同步
 - 导出 / 恢复片源、收藏、观看记录、进度、设置。
 - WebDAV（坚果云、NAS）同步，手机和电视之间接着看。
@@ -59,8 +64,10 @@
 
 | 文件 | 适合 |
 |---|---|
-| `YingXia-x.y.z-arm64.apk` | 绝大多数手机（约 27MB） |
-| `YingXia-x.y.z-armv7.apk` | 老手机、电视盒子（约 24MB） |
+| `YingXia_v4.2.x_Phone.apk` | 安卓手机、平板（64 位） |
+| `YingXia_v4.2.x_TV.apk` | 电视盒子、智能电视（默认大屏界面） |
+
+两个包可以互相覆盖安装，数据会保留。
 
 ## 在线升级
 
@@ -76,7 +83,7 @@ App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 Git
 
 ### 用 GitHub Actions（推荐）
 1. 把源码推到你自己的仓库。
-2. 推送 `main`，或在 Actions 页面点 **Run workflow**，会跑单元测试并出 2 个 APK。
+2. 推送 `main`，或在 Actions 页面点 **Run workflow**，会跑单元测试，出手机版和电视盒子版两个 APK，并自动发布 Release。
 3. 想要正式签名，在 **Settings → Secrets and variables → Actions** 里添加：
    - `KEYSTORE_BASE64`：`base64 -w0 filmbox.jks` 的输出
    - `STORE_PASSWORD`、`KEY_PASSWORD`
@@ -97,9 +104,9 @@ App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 Git
   ```
 - 编译：
   ```bash
-  gradle assembleRelease                        # arm64 + armv7 两个包
+  gradle assembleRelease                        # 手机版 + 电视盒子版
   gradle assembleRelease -PupdateRepo=用户/仓库   # 本地编译时指定在线升级查哪个仓库
-  gradle testDebugUnitTest                      # 单元测试
+  gradle testPhoneReleaseUnitTest               # 单元测试
   ```
 
 > ⚠️ `filmbox.jks` 和 `keystore.properties` 千万别传到公开仓库。换签名后旧版无法覆盖安装，应用内更新也会拒绝。
