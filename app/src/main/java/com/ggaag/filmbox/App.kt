@@ -18,7 +18,7 @@ class App : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         com.ggaag.filmbox.data.CrashLog.install(this)
-        Store.init(this); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this)
+        Store.init(this); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this); com.ggaag.filmbox.data.DouyuSign.init(this)
         com.ggaag.filmbox.data.CmsApi.diskDir = java.io.File(cacheDir, "cms")
         com.ggaag.filmbox.data.SourceHealth.init(this)
         // App 退到后台时上锁加密库：可设宽限期；选文件等系统弹窗期间(holdLock)不锁，但最多放宽 10 分钟，避免标志没复位导致永远不锁

@@ -58,6 +58,9 @@ object HlsAdFilter {
         val total = segCount(text)
         if (total < 3) return null
         val vod = text.contains("#EXT-X-ENDLIST")
+        // 直播列表（没有 ENDLIST）一律不动：直播列表每几秒刷新一次，删切片、去掉开头的 DISCONTINUITY 会让
+        // 媒体序号 / 不连续序号前后对不上，播放器认为列表错乱，表现就是「播几秒就卡住不动」
+        if (!vod) return null
         text = absolutize(text, playlistUrl)
         var removed = 0
 

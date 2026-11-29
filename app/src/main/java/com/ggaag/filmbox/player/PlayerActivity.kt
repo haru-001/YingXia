@@ -354,7 +354,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             renderer?.config = vr.value; needRecenter = true; updateSensor()
         }
         loadJob?.cancel()
-        if (PlayQueue.isLive) { liveLine = 0; loadJob = lifecycleScope.launch { playLive(item) }; return }
+        if (PlayQueue.isLive) { liveLine = 0; liveRetries.clear(); loadJob = lifecycleScope.launch { playLive(item) }; return }
         loadJob = lifecycleScope.launch {
             var startAt = start
             val mem = memKey(item)
@@ -393,6 +393,18 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     // ---------------- 直播
     internal var liveLine by mutableIntStateOf(0)
     internal var liveOkMarked = false
+    /** 断流重连：同一条线路/同一个房间，30 秒内最多重连 3 次（平台房间会重新取签名地址），超过再换线路或报错 */
+    internal val liveRetries = ArrayDeque<Long>()
+    internal fun liveReconnect(why: String): Boolean {
+        val item = currentItem() ?: return false
+        val now = System.currentTimeMillis()
+        while (liveRetries.isNotEmpty() && now - liveRetries.first() > 30_000) liveRetries.removeFirst()
+        if (liveRetries.size >= 3) { liveRetries.clear(); return false }
+        liveRetries.addLast(now)
+        status.value = "$why，正在重连…"; error.value = null; buffering.value = true
+        loadJob?.cancel(); loadJob = lifecycleScope.launch { kotlinx.coroutines.delay(600); playLive(item) }
+        return true
+    }
     /** 直播：电视台按线路顺序播（放不了 onError 里换下一条）；平台房间每次现取地址 */
     internal suspend fun playLive(item: PlayQueue.Item) {
         liveOkMarked = false
@@ -416,7 +428,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         if (item.live != "tv" || item.lines.size < 2) return false
         if (!manual) item.lines.getOrNull(liveLine)?.let { com.ggaag.filmbox.data.Live.markBad(it) }
         if (liveLine + 1 >= item.lines.size) { if (!manual) return false; liveLine = -1 }
-        liveLine++
+        liveLine++; liveRetries.clear()
         flash(if (manual) "换到线路 ${liveLine + 1}/${item.lines.size}" else "线路 $liveLine 放不了，换线路 ${liveLine + 1}")
         error.value = null; buffering.value = true
         loadJob?.cancel(); loadJob = lifecycleScope.launch { playLive(item) }
@@ -578,6 +590,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         this.buffering.value = buffering; this.playing.value = playing
         if (playing) error.value = null
         if (playing && PlayQueue.isLive && !liveOkMarked) { liveOkMarked = true; currentItem()?.lines?.getOrNull(liveLine)?.let { com.ggaag.filmbox.data.Live.markOk(it) } }
+        if (ended && PlayQueue.isLive) { liveReconnect("直播流断了"); return@runOnUiThread }
         if (ended) {
             currentItem()?.let { Store.clearPosition(memKey(it)) }
             if (sleepEndOfEp.value) { sleepEndOfEp.value = false; sleepNow("⏰ 本集已播完，定时关闭"); return@runOnUiThread }
@@ -594,7 +607,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             Toast.makeText(this, "这个视频分辨率像 VR 片源，可在右上角「VR」里选择模式", Toast.LENGTH_LONG).show()
     }
     override fun onError(msg: String, fallback: Boolean) = runOnUiThread {
-        if (PlayQueue.isLive && liveNextLine(msg)) return@runOnUiThread
+        if (PlayQueue.isLive && (liveReconnect(msg) || liveNextLine(msg))) return@runOnUiThread
         val spec = currentSpec
         if (fallback && Vlc.available && !triedVlc && engine is ExoEngine && spec != null) {
             triedVlc = true
