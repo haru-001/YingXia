@@ -202,6 +202,11 @@ object Store {
         get() = sp.getBoolean("max_quality", true)
         set(v) { sp.edit().putBoolean("max_quality", v).apply() }
 
+    /** 播放缓存上限（MB）：看过的片段存本地，往回拖、重看秒开。0 = 关闭（4.6.0） */
+    var mediaCacheMb: Int
+        get() = sp.getInt("media_cache_mb", 500)
+        set(v) { sp.edit().putInt("media_cache_mb", v).apply() }
+
     var hlsAdFilter: Boolean
         get() = sp.getBoolean("hls_adfilter", true)
         set(v) { sp.edit().putBoolean("hls_adfilter", v).apply() }

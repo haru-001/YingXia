@@ -81,6 +81,13 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
     if (line >= lines.size) line = 0
     val probes = remember(v) { mutableStateMapOf<Int, LineProbe.Result?>() }
     var userPicked by remember(v) { mutableStateOf(false) }
+    // 自动选最快线路（4.6.0）：没看过的片测完就选最快；看过的片只有原线路测速失败才换。
+    // 不再等最慢的线路超时：3 秒后按已测完的选一次，全部测完再选一次（用户手点过就不动）
+    fun autoPickLine() {
+        if (userPicked || launchLine != null) return
+        if (hist != null && probes[hist.line]?.ok != false) return
+        probes.filterValues { it != null && it.ok }.maxByOrNull { it.value!!.score() }?.let { line = it.key }
+    }
     fun runProbe(autoPick: Boolean) {
         lines.forEachIndexed { i, l ->
             val u = l.episodes.firstOrNull()?.url ?: return@forEachIndexed
@@ -88,15 +95,19 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
             probes[i] = null
             scope.launch {
                 probes[i] = LineProbe.probe(u, site?.headers.orEmpty())
-                if (autoPick && !userPicked && hist == null && launchLine == null && probes.values.none { it == null }) {
-                    probes.maxByOrNull { it.value?.score() ?: -1.0 }?.takeIf { (it.value?.score() ?: -1.0) > 0 }?.let { line = it.key }
-                }
+                if (autoPick && probes.values.none { it == null }) autoPickLine()
             }
         }
+        if (autoPick) scope.launch { kotlinx.coroutines.delay(3000); if (probes.values.any { it == null }) autoPickLine() }
     }
-    LaunchedEffect(v) { if (lines.size > 1) runProbe(true) }
     val best = probes.filterValues { it != null && it.ok }.maxByOrNull { it.value!!.score() }?.key
     val eps = lines.getOrNull(line)?.episodes.orEmpty()
+    // 提前准备「点播放会放的那一集」：解析地址 + 预连接（停在这条线路 1.2 秒后才做，避免测速换线时白跑）
+    LaunchedEffect(v, line) {
+        kotlinx.coroutines.delay(1200)
+        val ep = if (hist != null && hist.line == line && hist.ep < eps.size) hist.ep else 0
+        eps.getOrNull(ep)?.let { e -> com.ggaag.filmbox.data.PlayResolver.prepare(e.url, site, lines.getOrNull(line)?.from.orEmpty()) }
+    }
 
     fun play(i: Int, start: Long = 0, cast: Boolean = false) {
         PlayQueue.online(v, site, line, eps.map { it.name to it.url }, i, start, lines.getOrNull(line)?.from.orEmpty())

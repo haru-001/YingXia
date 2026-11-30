@@ -101,7 +101,8 @@ class ExoEngine(private val ctx: Context) : Engine {
             setParameters(buildUponParameters().setForceHighestSupportedBitrate(Store.maxQuality).setExceedRendererCapabilitiesIfNecessary(true))
         }
         val bw = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(8_000_000).build()
-        val lc = DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 120_000, 1_000, 2_500)
+        // 起播缓冲 0.5 秒（4.6.0，原 1 秒）：网好时更快出画面；卡顿后的重新缓冲仍要 2.5 秒，避免反复卡
+        val lc = DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 120_000, 500, 2_500)
             .setPrioritizeTimeOverSizeThresholds(true).setBackBuffer(30_000, true).build()
         ExoPlayer.Builder(ctx, rf).setLoadControl(lc).setTrackSelector(ts).setBandwidthMeter(bw).setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK).build().apply {
             addListener(object : Player.Listener {
@@ -172,8 +173,10 @@ class ExoEngine(private val ctx: Context) : Engine {
         if (spec.isVault) return ProgressiveMediaSource.Factory(VaultDataSource.Factory(), extractors).createMediaSource(MediaItem.fromUri(spec.uri))
         val http = OkHttpDataSource.Factory(Net.client).setUserAgent(spec.headers["User-Agent"] ?: Net.UA)
             .setDefaultRequestProperties(spec.headers.filterKeys { it != "User-Agent" })
-        val ds = DefaultDataSource.Factory(ctx, http)
         val u = spec.uri
+        // 点播走播放缓存；直播不缓存（无限长、内容不会重看）
+        val live = PlayQueue.isLive
+        val ds = if (live || !u.startsWith("http", true)) DefaultDataSource.Factory(ctx, http) else DefaultDataSource.Factory(ctx, MediaCache.wrap(ctx, http))
         val isHls = Regex("\\.m3u8(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(u) || u.contains("/m3u8", true)
         return if (isHls) HlsMediaSource.Factory(ds).setAllowChunklessPreparation(true)
             .apply { if (com.ggaag.filmbox.data.Store.hlsAdFilter) setPlaylistParserFactory(AdFilterParserFactory()) }

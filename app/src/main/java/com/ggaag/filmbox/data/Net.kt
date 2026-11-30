@@ -17,6 +17,39 @@ object Net {
     private val pool = okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES)
     private val dispatcher = okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 }
 
+    /**
+     * DNS：IPv4 优先 + 结果缓存 10 分钟（4.6.0）。
+     * OkHttp 4 按 DNS 返回顺序逐个连，每个地址等满 connectTimeout；有的网络 IPv6 不通，原来要白等 8 秒才轮到 IPv4。
+     * 只有 IPv6 的主机（如 IPv6 直播源）照常返回 IPv6。
+     */
+    object FastDns : okhttp3.Dns {
+        private const val TTL = 10 * 60_000L
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<java.net.InetAddress>>>()
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            val now = System.currentTimeMillis()
+            cache[hostname]?.let { (t, l) -> if (now - t < TTL) return l }
+            val all = okhttp3.Dns.SYSTEM.lookup(hostname)
+            val sorted = order(all)
+            cache[hostname] = now to sorted
+            return sorted
+        }
+        fun order(all: List<java.net.InetAddress>): List<java.net.InetAddress> =
+            all.filterIsInstance<java.net.Inet4Address>() + all.filter { it !is java.net.Inet4Address }
+        fun clear() = cache.clear()
+    }
+
+    /**
+     * 预连接：先跟视频服务器把 DNS / TCP / TLS 做完，连接留在连接池里（5 分钟），真正播放时直接复用。
+     * 只读 1 个字节，失败就算了。
+     */
+    fun warm(url: String, headers: Map<String, String> = emptyMap()) {
+        if (!url.startsWith("http", true)) return
+        runCatching {
+            val req = Request.Builder().url(url).apply { headersOf(headers).forEach { (k, v) -> header(k, v) } }.header("Range", "bytes=0-0").build()
+            client.newBuilder().callTimeout(6, TimeUnit.SECONDS).build().newCall(req).execute().use { it.body?.byteStream()?.read() }
+        }
+    }
+
     /** 片源、播放、下载、封面用。采集站证书经常不规范，默认不校验证书；设置里打开「严格校验证书」就换成正常校验 */
     val client: OkHttpClient get() = if (Store.strictTls) strictClient else laxClient
 
@@ -34,7 +67,7 @@ object Net {
             .sslSocketFactory(ssl.socketFactory, tm)
             .hostnameVerifier { _, _ -> true }
             .retryOnConnectionFailure(true)
-            .connectionPool(pool).dispatcher(dispatcher)
+            .connectionPool(pool).dispatcher(dispatcher).dns(FastDns)
             .build()
     }
 
@@ -42,7 +75,7 @@ object Net {
     val strictClient: OkHttpClient by lazy {
         OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true).followSslRedirects(true).retryOnConnectionFailure(true)
-            .connectionPool(pool).dispatcher(dispatcher).build()
+            .connectionPool(pool).dispatcher(dispatcher).dns(FastDns).build()
     }
 
     fun headersOf(extra: Map<String, String>): Map<String, String> {

@@ -36,6 +36,7 @@ object Epg {
     private val client by lazy { Net.client.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
     private val mem = ConcurrentHashMap<String, List<Prog>>()
     private val missAt = ConcurrentHashMap<String, Long>()
+    fun clearCache() { mem.clear(); missAt.clear() }
     private val sem = Semaphore(4)
 
     private fun day(t: Long = System.currentTimeMillis()) = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = CN }.format(t)

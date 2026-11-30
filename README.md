@@ -73,14 +73,14 @@
 
 | 文件 | 适合 |
 |---|---|
-| `YingXia_v4.5.x_Phone.apk` | 安卓手机、平板（64 位） |
-| `YingXia_v4.5.x_TV.apk` | 电视盒子、智能电视（默认大屏界面） |
+| `YingXia_v4.6.x_Phone.apk` | 安卓手机、平板（64 位） |
+| `YingXia_v4.6.x_TV.apk` | 电视盒子、智能电视（默认大屏界面） |
 
 两个包可以互相覆盖安装，数据会保留。
 
 ## 在线升级
 
-App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 GitHub Actions 编译时会自动写进去。打一个 `v` 开头的 tag（比如 `v4.5.0`）发布后，用户在 App 里就能检查到并直接升级。
+App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 GitHub Actions 编译时会自动写进去。打一个 `v` 开头的 tag（比如 `v4.6.0`）发布后，用户在 App 里就能检查到并直接升级。
 
 - 设置 → 检查更新 → 更新地址：可以改成别的仓库（`https://github.com/用户/仓库` 或 `用户/仓库`），也可以填自建的 `version.json`。
 - 国内下载 GitHub 慢时，可以填「下载加速前缀」，例如 `https://ghfast.top/`。
@@ -97,7 +97,7 @@ App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 Git
    - `KEYSTORE_BASE64`：`base64 -w0 filmbox.jks` 的输出
    - `STORE_PASSWORD`、`KEY_PASSWORD`
    - `KEY_ALIAS`（可选，默认 `filmbox`）
-4. 打 `v*` tag（如 `v4.5.0`）会自动发布 Release。
+4. 打 `v*` tag（如 `v4.6.0`）会自动发布 Release。
 
 没配 Secrets 时会用调试签名出包（artifact `apk-debug-signed`），可以全新安装测试，但不能覆盖正式版。
 

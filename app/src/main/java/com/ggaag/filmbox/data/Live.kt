@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.firstOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -249,6 +252,19 @@ object Live {
             r.isSuccessful && (r.body?.byteStream()?.read(ByteArray(256)) ?: -1) > 0
         }
     }.getOrDefault(false)
+
+    /**
+     * 抢先连（4.6.0）：同时连前几条线路，谁先返回数据就用谁，其余立刻放弃。
+     * 返回赢的下标；都不通或 5 秒没结果返回 null（照常按顺序播、失败再换）
+     */
+    suspend fun race(urls: List<String>, timeoutMs: Long = 5000): Int? = withContext(Dispatchers.IO) {
+        if (urls.size < 2) return@withContext null
+        withTimeoutOrNull(timeoutMs) {
+            kotlinx.coroutines.flow.channelFlow {
+                urls.forEachIndexed { i, u -> launch(Dispatchers.IO) { if (probeOne(u)) send(i) } }
+            }.firstOrNull()
+        }
+    }
 
     /** 测速：每个台最多试 3 条线路（好的优先），并发 24。结果记进线路分和 alive */
     suspend fun probe(list: List<Channel>, onProgress: (Int, Int) -> Unit = { _, _ -> }): Int = withContext(Dispatchers.IO) {

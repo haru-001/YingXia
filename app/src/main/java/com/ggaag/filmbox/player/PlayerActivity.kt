@@ -358,7 +358,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             renderer?.config = vr.value; needRecenter = true; updateSensor()
         }
         loadJob?.cancel()
-        if (PlayQueue.isLive) { liveLine = 0; liveRetries.clear(); loadJob = lifecycleScope.launch { playLive(item) }; return }
+        if (PlayQueue.isLive) { liveLine = 0; liveRetries.clear(); liveRaced = false; loadJob = lifecycleScope.launch { playLive(item) }; return }
         loadJob = lifecycleScope.launch {
             var startAt = start
             val mem = memKey(item)
@@ -397,6 +397,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     // ---------------- 直播
     internal var liveLine by mutableIntStateOf(0)
     internal var liveOkMarked = false
+    /** 这个台已经抢先连过了（只在刚换台时抢一次） */
+    internal var liveRaced = false
     /** 断流重连：同一条线路/同一个房间，30 秒内最多重连 3 次（平台房间会重新取签名地址），超过再换线路或报错 */
     internal val liveRetries = ArrayDeque<Long>()
     internal fun liveReconnect(why: String): Boolean {
@@ -414,6 +416,13 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         liveOkMarked = false; wasPlayingLive = false
         if (item.live == "tv") { com.ggaag.filmbox.data.Live.addRecent(item.key); loadLiveEpg(item) }
         val spec = if (item.live == "tv") {
+            // 刚换到这个台：前两条线路同时连，先返回数据的那条先播（重连、手动换线路时不抢）
+            if (!liveRaced && liveLine == 0 && item.lines.size >= 2) {
+                liveRaced = true
+                status.value = "正在同时连接 2 条线路…"
+                com.ggaag.filmbox.data.Live.race(item.lines.take(2))?.let { liveLine = it }
+                if (currentItem() !== item) return
+            }
             val u = item.lines.getOrNull(liveLine) ?: item.url
             status.value = if (item.lines.size > 1) "线路 ${liveLine + 1}/${item.lines.size}，正在连接…" else "正在连接…"
             val (url, h) = com.ggaag.filmbox.data.Live.split(u)

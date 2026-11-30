@@ -17,10 +17,10 @@ android {
         minSdk = 21
         targetSdk = 34
         // 版本号：本地编译就是下面两个值；GitHub Actions 编译时自动带上构建序号，每次编译都不一样、只增不减：
-        //   versionName 4.5.0 → 4.5.<第几次构建>，versionCode 21 → 21 * 10000 + 构建序号
+        //   versionName 4.6.0 → 4.6.<第几次构建>，versionCode 22 → 22 * 10000 + 构建序号
         // 每次发新功能版本就改这里（4.2.0/18 → 4.3.0/19 → …），之后 CI 的编译号自动接着往上走。
-        val baseCode = 21
-        val baseName = "4.5.0"
+        val baseCode = 22
+        val baseName = "4.6.0"
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = if (run != null) baseCode * 10000 + run else baseCode
         versionName = if (run != null) baseName.substringBeforeLast('.') + "." + run else baseName
@@ -44,7 +44,7 @@ android {
             buildConfigField("boolean", "TV", "true")
         }
     }
-    // 安装包文件名：YingXia_v4.5.37_Phone.apk / YingXia_v4.5.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
+    // 安装包文件名：YingXia_v4.6.37_Phone.apk / YingXia_v4.6.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
     applicationVariants.all {
         val v = this
         outputs.all {
@@ -106,6 +106,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    implementation("androidx.media3:media3-database:$media3")  // 播放缓存 SimpleCache 的索引库（4.6.0）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1")
     implementation("org.videolan.android:libvlc-all:3.7.2")  // 3.7.3 起要求 compileSdk 37，3.7.4+ 要 36

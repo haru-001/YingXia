@@ -144,6 +144,7 @@ object Danmaku {
     }
 
     private val epCache = HashMap<String, List<Ep>>()
+    fun clearCache() = synchronized(epCache) { epCache.clear() }
     suspend fun episodes(animeId: Long): List<Ep> = epCache["$cur#$animeId"] ?: run {
         val a = get("/api/v2/bangumi/$animeId").optJSONObject("bangumi")?.optJSONArray("episodes") ?: JSONArray()
         (0 until a.length()).map { a.getJSONObject(it) }.map { Ep(it.optLong("episodeId"), it.optString("episodeTitle")) }.also { epCache["$cur#$animeId"] = it }

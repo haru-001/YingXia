@@ -15,6 +15,7 @@ object Douban {
     private const val UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
     private fun req(url: String) = Request.Builder().url(url).header("User-Agent", UA).header("Referer", "https://movie.douban.com/").build()
     private val cache = HashMap<String, Pair<Long, List<Hot>>>()
+    fun clearCache() = synchronized(cache) { cache.clear() }
 
     /** type: tv / movie */
     suspend fun hot(type: String): List<Hot> = withContext(Dispatchers.IO) {

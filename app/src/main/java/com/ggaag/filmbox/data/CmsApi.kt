@@ -27,6 +27,8 @@ object CmsApi {
     private val cache = object : LinkedHashMap<String, Pair<Long, String>>(64, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Pair<Long, String>>?) = size > 80
     }
+    /** 一键清除缓存用：清内存缓存（磁盘那份在 cacheDir/cms，由 CacheCleaner 删） */
+    fun clearCache() = synchronized(cache) { cache.clear() }
 
     fun requestUrl(site: Source, params: Map<String, String?>): String {
         val u = Uri.parse(site.api.trim())
@@ -134,9 +136,9 @@ object CmsApi {
     }
 
     fun searchAll(wd: String, sites: List<Source> = Store.enabledSources()): Flow<SiteResult> = channelFlow {
-        // 按健康分排序：稳定又快的源先发请求、先出结果；并发 12，单站总超时 10 秒
+        // 按健康分排序：稳定又快的源先发请求、先出结果；并发 24（4.6.0 起，原 12），单站总超时 10 秒
         val ordered = sites.sortedByDescending { SourceHealth.score(it.key) }
-        val sem = Semaphore(12)
+        val sem = Semaphore(24)
         ordered.forEach { site ->
             launch(Dispatchers.IO) {
                 sem.withPermit {
@@ -166,7 +168,7 @@ object CmsApi {
     /** 聚合：同一部片（名字归一 + 年份）合并成一组，组内按片源健康分排序 */
     data class Group(val key: String, val items: List<Vod>) { val main get() = items.first() }
     fun normName(s: String) = s.lowercase().replace(Regex("[\\s（）()\\[\\]【】·•_\\-:：,，.。!！?？'\"“”]"), "")
-    fun group(list: List<Vod>, wd: String): List<Group> {
+    fun group(list: List<Vod>, wd: String, speed: Map<String, Long> = emptyMap()): List<Group> {
         val out = ArrayList<Group>()
         list.groupBy { normName(it.name) }.forEach { (name, l) ->
             // 同名但年份明确不同（翻拍）就分开；没写年份的并到数量最多的那一组
@@ -177,7 +179,9 @@ object CmsApi {
                 byYear.forEach { (y, g) -> out += Group("$name|$y", if (y == biggest) g + l.filter { it.year.length < 4 } else g) }
             }
         }
-        return out.map { g -> g.copy(items = g.items.sortedByDescending { SourceHealth.score(it.siteKey) }) }
+        // 组内排序：健康分 + 这次搜索的响应速度（0 秒加 10 分，10 秒以上不加），点卡片默认打开第一个
+        fun rank(k: String) = SourceHealth.score(k) + (speed[k]?.let { (10 - it / 1000.0).coerceIn(0.0, 10.0) } ?: 0.0)
+        return out.map { g -> g.copy(items = g.items.sortedByDescending { rank(it.siteKey) }) }
             .sortedWith(compareByDescending<Group> { matchScore(wd, it.main.name) }.thenByDescending { it.items.size })
     }
 

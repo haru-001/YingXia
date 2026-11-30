@@ -45,6 +45,20 @@ object PlayResolver {
         if (url.startsWith("http")) sniffHtml(url, headers)?.let { remember(raw, Target(it, headers + ("Referer" to url))) }
     }
 
+    /**
+     * 详情页提前准备（4.6.0）：解析出「点播放会放的那一集」的地址，再跟视频服务器预连接。
+     * 点播放时解析直接命中缓存，连接也是现成的。不启动 WebView，失败不影响正常播放。
+     */
+    suspend fun prepare(raw: String, site: Source?, flag: String = "") = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { prefetch(raw, site, flag) }
+        val t = cached(raw)
+        val u = t?.url ?: raw.trim().takeIf { it.startsWith("http") && isMedia(it) } ?: return@withContext
+        Net.warm(u, t?.headers ?: site?.headers.orEmpty())
+    }
+
+    /** 清缓存用 */
+    fun clearCache() = cache.clear()
+
     suspend fun resolve(ctx: Context, raw: String, site: Source?, flag: String = ""): Target {
         cached(raw)?.let { return it }
         if (needsVipParse(raw, flag)) vipResolve(ctx, raw, flag)?.let { return remember(raw, it) }

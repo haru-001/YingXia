@@ -69,6 +69,7 @@ fun MineScreen(nav: NavHostController) {
             // 观看记录 / 收藏 / 下载 / 片源管理 已经在上面的数字栏里，这里不重复
             MineRow(Icons.Default.Storefront, "源库", "订阅资源站或 TVBox 配置，测速后一键加入") { nav.navigate(Routes.HUB) }
             MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间、主题、备份、更新") { nav.navigate(Routes.SETTINGS) }
+            ClearCacheRow()
             if (Store.vaultEntryVisible) { val ctx = LocalContext.current; MineRow(Icons.Default.Lock, "私密空间") { com.ggaag.filmbox.vault.VaultActivity.open(ctx) } }
         }
         Spacer(Modifier.height(20.dp))
@@ -81,6 +82,30 @@ fun MineScreen(nav: NavHostController) {
     Column(modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(n, color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold); Text(label, color = C.Sub, fontSize = 12.sp)
     }
+}
+
+/** 一键清除缓存（4.6.0）：显示当前缓存大小，点一下确认后清掉；历史、收藏、下载、私密空间不受影响 */
+@Composable fun ClearCacheRow() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var size by remember { mutableStateOf<Long?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var ask by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { size = com.ggaag.filmbox.data.CacheCleaner.size(ctx) }
+    MineRow(Icons.Default.CleaningServices, if (busy) "正在清除…" else "清除缓存" + (size?.let { "（${com.ggaag.filmbox.data.CacheCleaner.fmt(it)}）" } ?: ""),
+        "封面、片源列表、播放缓存、节目单、搜索结果；不影响历史、收藏、下载和私密空间") { if (!busy) ask = true }
+    if (ask) AlertDialog(onDismissRequest = { ask = false }, containerColor = C.Card,
+        title = { Text("清除缓存？", color = C.Text) },
+        text = { Text("会清掉封面图片、片源列表、播放缓存、节目单和搜索结果，下次打开会重新加载。\n观看历史、收藏、下载、私密空间、片源设置都不受影响。", color = C.Sub, fontSize = 14.sp) },
+        confirmButton = { TextButton(onClick = {
+            ask = false; busy = true
+            scope.launch {
+                val freed = com.ggaag.filmbox.data.CacheCleaner.clear(ctx)
+                size = com.ggaag.filmbox.data.CacheCleaner.size(ctx); busy = false
+                Toast.makeText(ctx, "已清除 ${com.ggaag.filmbox.data.CacheCleaner.fmt(freed)} 缓存", Toast.LENGTH_SHORT).show()
+            }
+        }) { Text("清除", color = C.Accent) } },
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("取消", color = C.Sub) } })
 }
 
 @Composable fun MineRow(icon: ImageVector, title: String, sub: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
@@ -335,6 +360,15 @@ fun SettingsScreen(nav: NavHostController) {
             var strict by remember { mutableStateOf(Store.strictTls) }
             MineRow(Icons.Default.Security, "严格校验 HTTPS 证书", "片源、播放、下载、封面也校验证书，更安全，但证书不规范的片源会连不上（封面重启后生效）",
                 trailing = { Switch(strict, { strict = it; Store.strictTls = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { strict = !strict; Store.strictTls = strict }
+        }
+        Text("存储", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            ClearCacheRow()
+            val caps = listOf(0, 200, 500, 1000, 2000)
+            var cap by remember { mutableIntStateOf(Store.mediaCacheMb) }
+            MineRow(Icons.Default.Storage, "播放缓存上限：${if (cap == 0) "关闭" else if (cap >= 1000) "${cap / 1000} GB" else "$cap MB"}", "看过的片段存在本机，往回拖、重看同一集秒开；满了自动删最旧的。重启 App 生效") {
+                cap = caps[(caps.indexOf(cap).coerceAtLeast(0) + 1) % caps.size]; Store.mediaCacheMb = cap
+            }
         }
         Text("私密空间", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {

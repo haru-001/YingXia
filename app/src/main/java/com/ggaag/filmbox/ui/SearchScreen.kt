@@ -42,28 +42,56 @@ class SearchVm : ViewModel() {
     var query by mutableStateOf("")
     val results = mutableStateListOf<Vod>()
     val siteStats = mutableStateListOf<CmsApi.SiteResult>()
+    /** 还有片源没回来（后台继续补结果） */
     var running by mutableStateOf(false)
+    /** 主进度条：搜完八成，或已经有同名片，就先收起，不等最慢的源 */
+    var busy by mutableStateOf(false)
     var searched by mutableStateOf(false)
     var filter by mutableStateOf<String?>(null)
     private var job: Job? = null
 
-    fun search(q: String) {
+    /** 每个片源这次搜索用了多少毫秒 */
+    fun speeds(): Map<String, Long> = siteStats.filter { it.error == null }.associate { it.site.key to it.ms }
+
+    fun search(q: String, force: Boolean = false) {
         val k = q.trim(); if (k.isEmpty()) return
+        // 结果已经在屏幕上、又按了一次搜索：当作「重新搜」，不走缓存
+        val again = force || (k == query && searched && !running)
         query = k; searched = true; filter = null
         Store.searchHistory = listOf(k) + Store.searchHistory.filter { it != k }
         job?.cancel(); results.clear(); siteStats.clear()
+        // 10 分钟内搜过同一个词：直接用上次的结果
+        val ck = k + "|" + Store.enabledSources().joinToString(",") { it.key }.hashCode()
+        if (!again) SearchCache.get(ck)?.let { (stats, list) -> siteStats.addAll(stats); results.addAll(list); running = false; busy = false; return }
+        val total = Store.enabledSources().size.coerceAtLeast(1)
         job = viewModelScope.launch {
-            running = true
+            running = true; busy = true
             CmsApi.searchAll(k).collect { r ->
                 siteStats.add(r)
                 // 按匹配度插入：同名排前面
                 r.list.forEach { v -> results.add(v) }
                 val sorted = results.sortedByDescending { CmsApi.matchScore(k, it.name) }
                 results.clear(); results.addAll(sorted)
+                if (busy && SearchCache.settled(k, siteStats.size, total, results)) busy = false
             }
-            running = false
+            running = false; busy = false
+            SearchCache.put(ck, siteStats.toList(), results.toList())
         }
     }
+}
+
+/** 搜索结果缓存（内存，10 分钟）；一键清除缓存会清掉 */
+object SearchCache {
+    private const val TTL = 10 * 60_000L
+    private val map = object : LinkedHashMap<String, Triple<Long, List<CmsApi.SiteResult>, List<Vod>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Triple<Long, List<CmsApi.SiteResult>, List<Vod>>>?) = size > 20
+    }
+    @Synchronized fun get(k: String) = map[k]?.takeIf { System.currentTimeMillis() - it.first < TTL }?.let { it.second to it.third }
+    @Synchronized fun put(k: String, stats: List<CmsApi.SiteResult>, list: List<Vod>) { map[k] = Triple(System.currentTimeMillis(), stats, list) }
+    @Synchronized fun clear() = map.clear()
+    /** 什么时候可以先收起进度条：搜完 80%，或者已经有至少 2 个源搜到同名片 */
+    fun settled(k: String, done: Int, total: Int, list: List<Vod>): Boolean =
+        done * 5 >= total * 4 || list.filter { CmsApi.normName(it.name) == CmsApi.normName(k) }.map { it.siteKey }.distinct().size >= 2
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -139,18 +167,17 @@ fun SearchScreen(nav: NavHostController, initial: String, vm: SearchVm = viewMod
             item { Chip("全部 ${vm.results.size}", vm.filter == null) { vm.filter = null } }
             items(vm.siteStats.filter { it.list.isNotEmpty() }) { s -> Chip("${s.site.name} ${s.list.size}", vm.filter == s.site.key) { vm.filter = s.site.key } }
         }
-        if (vm.running) {
-            LinearProgressIndicator(progress = { vm.siteStats.size.toFloat() / total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth().height(2.dp), color = C.Accent, trackColor = C.Card)
-            Text("已搜 ${vm.siteStats.size}/$total 个片源", color = C.Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        }
+        if (vm.busy) LinearProgressIndicator(progress = { vm.siteStats.size.toFloat() / total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth().height(2.dp), color = C.Accent, trackColor = C.Card)
+        if (vm.running) Text("已搜 ${vm.siteStats.size}/$total 个片源" + if (!vm.busy) "，其余在后台继续补充" else "", color = C.Sub, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         val list = vm.results.filter { vm.filter == null || it.siteKey == vm.filter }
         // 同一部片合并成一张卡（按片源健康分选默认源），单个片源筛选时不合并
-        val groups = remember(list.size, vm.filter, vm.query) { if (vm.filter == null) CmsApi.group(list, vm.query) else list.map { CmsApi.Group(it.siteKey + it.id, listOf(it)) } }
+        val groups = remember(list.size, vm.filter, vm.query, vm.siteStats.size) { if (vm.filter == null) CmsApi.group(list, vm.query, vm.speeds()) else list.map { CmsApi.Group(it.siteKey + it.id, listOf(it)) } }
         val open = remember(vm.query) { mutableStateMapOf<String, Boolean>() }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             items(groups, key = { it.key }) { g ->
                 Column {
-                    SearchRow(g.main, g.items.size) { nav.navigate(Routes.detail(g.main.siteKey, g.main.id)) }
+                    val sp = vm.speeds()
+                    SearchRow(g.main, g.items.size, g.items.mapNotNull { sp[it.siteKey] }.minOrNull()) { nav.navigate(Routes.detail(g.main.siteKey, g.main.id)) }
                     if (g.items.size > 1) {
                         val isOpen = open[g.key] == true
                         Text(if (isOpen) "收起其它片源 ▲" else "其它 ${g.items.size - 1} 个片源 ▼", color = C.Accent, fontSize = 12.sp,
@@ -166,7 +193,7 @@ fun SearchScreen(nav: NavHostController, initial: String, vm: SearchVm = viewMod
                     }
                 }
             }
-            if (!vm.running && list.isEmpty()) item {
+            if (!vm.busy && !vm.running && list.isEmpty()) item {
                 val failed = vm.siteStats.filter { it.error != null }
                 if (failed.size == vm.siteStats.size && failed.isNotEmpty())
                     Empty("所有片源都请求失败了，检查网络或片源") { GradientButton("检查片源") { nav.navigate(Routes.SOURCES) } }
@@ -184,7 +211,7 @@ fun HealthDot(siteKey: String) {
 }
 
 @Composable
-private fun SearchRow(v: Vod, sources: Int = 1, onClick: () -> Unit) {
+private fun SearchRow(v: Vod, sources: Int = 1, fastestMs: Long? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
         Box(Modifier.width(92.dp).aspectRatio(0.7f).clip(RoundedCornerShape(10.dp))) { Poster(v.pic, Modifier.fillMaxSize()) }
         Spacer(Modifier.width(12.dp))
@@ -196,7 +223,8 @@ private fun SearchRow(v: Vod, sources: Int = 1, onClick: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Tag(v.siteName, C.Accent)
-                if (sources > 1) Tag("$sources 个源", C.Green)
+                if (sources > 1) Tag("$sources 个源" + (fastestMs?.let { " · 最快 %.1f 秒".format(it / 1000.0) } ?: ""), C.Green)
+                else if (fastestMs != null) Tag("%.1f 秒".format(fastestMs / 1000.0), C.Green)
                 if (v.remarks.isNotBlank()) Tag(v.remarks, C.Gold)
             }
         }
