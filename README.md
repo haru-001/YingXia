@@ -29,7 +29,11 @@
 
 ### 直播
 - **电视直播**：订阅 GitHub 上持续更新的开源直播源（央视、卫视、地方、港澳台等约 1300 个台），点一下刷新就能拉到最新的。多个源合并去重，每个台有多条线路，放不了会自动换线路，还能一键测速。可以添加自己的 m3u / txt 源。
-- **网络平台直播**：虎牙、斗鱼、B 站、网易 CC，按分类浏览正在播的房间，点开就看；断流会自动重连。
+- **网络平台直播**：虎牙、斗鱼、B 站、网易 CC，按分类浏览正在播的房间，点开就看；断流会自动重连，卡顿多时自动降画质。长按房间可以关注主播。
+- **直播弹幕**：虎牙、斗鱼、B 站的实时弹幕直接飘在画面上（B 站不登录只推送少量）。
+- **节目单**：电视台卡片和播放页显示「正在播 / 下一档」。
+- **收藏和最近**：长按电视台收藏，最近看过的台单独一组，一点「继续看」接着上次的台。
+- **遥控器像看电视**：上下键换台、数字键选台、确定键调出频道列表、左右键换线路，返回键连按两次才退出。
 
 ### 下载
 - MP4 断点续传，M3U8 多线程下载，完成后无损转封装为 MP4。
@@ -69,14 +73,14 @@
 
 | 文件 | 适合 |
 |---|---|
-| `YingXia_v4.4.x_Phone.apk` | 安卓手机、平板（64 位） |
-| `YingXia_v4.4.x_TV.apk` | 电视盒子、智能电视（默认大屏界面） |
+| `YingXia_v4.5.x_Phone.apk` | 安卓手机、平板（64 位） |
+| `YingXia_v4.5.x_TV.apk` | 电视盒子、智能电视（默认大屏界面） |
 
 两个包可以互相覆盖安装，数据会保留。
 
 ## 在线升级
 
-App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 GitHub Actions 编译时会自动写进去。打一个 `v` 开头的 tag（比如 `v4.4.0`）发布后，用户在 App 里就能检查到并直接升级。
+App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 GitHub Actions 编译时会自动写进去。打一个 `v` 开头的 tag（比如 `v4.5.0`）发布后，用户在 App 里就能检查到并直接升级。
 
 - 设置 → 检查更新 → 更新地址：可以改成别的仓库（`https://github.com/用户/仓库` 或 `用户/仓库`），也可以填自建的 `version.json`。
 - 国内下载 GitHub 慢时，可以填「下载加速前缀」，例如 `https://ghfast.top/`。
@@ -93,7 +97,7 @@ App 默认会去编译它的那个 GitHub 仓库的 Releases 查更新，用 Git
    - `KEYSTORE_BASE64`：`base64 -w0 filmbox.jks` 的输出
    - `STORE_PASSWORD`、`KEY_PASSWORD`
    - `KEY_ALIAS`（可选，默认 `filmbox`）
-4. 打 `v*` tag（如 `v4.4.0`）会自动发布 Release。
+4. 打 `v*` tag（如 `v4.5.0`）会自动发布 Release。
 
 没配 Secrets 时会用调试签名出包（artifact `apk-debug-signed`），可以全新安装测试，但不能覆盖正式版。
 
@@ -134,7 +138,7 @@ app/src/
 
 ## 技术栈
 
-Kotlin 2.0 · Jetpack Compose · Media3 ExoPlayer 1.5 · libVLC 3.6 · OkHttp 4 · Room · WorkManager · Coil
+Kotlin 2.0 · Jetpack Compose · Media3 ExoPlayer 1.8 · libVLC 3.7 · OkHttp 4 · Room · WorkManager · Coil
 
 ## 加密格式（FBV2）简述
 

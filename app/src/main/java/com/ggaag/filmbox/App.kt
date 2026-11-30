@@ -19,6 +19,8 @@ class App : Application(), ImageLoaderFactory {
         super.onCreate()
         com.ggaag.filmbox.data.CrashLog.install(this)
         Store.init(this); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this); com.ggaag.filmbox.data.DouyuSign.init(this)
+        com.ggaag.filmbox.data.Epg.init(this); com.ggaag.filmbox.data.LivePlatform.init()
+        if (com.ggaag.filmbox.data.Live.channels.value.isNotEmpty()) com.ggaag.filmbox.data.LiveWorker.schedule(this)
         com.ggaag.filmbox.data.CmsApi.diskDir = java.io.File(cacheDir, "cms")
         com.ggaag.filmbox.data.SourceHealth.init(this)
         // App 退到后台时上锁加密库：可设宽限期；选文件等系统弹窗期间(holdLock)不锁，但最多放宽 10 分钟，避免标志没复位导致永远不锁
@@ -37,14 +39,17 @@ class App : Application(), ImageLoaderFactory {
         com.ggaag.filmbox.data.FollowWorker.schedule(this)
     }
 
+    private val lowRam by lazy { (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).let { it.isLowRamDevice || it.memoryClass <= 128 } }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient(Net.client)
         .components { add(VideoFrameDecoder.Factory()) }
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.2).build() }
+        // 低内存盒子：内存缓存降到 12%，不做淡入动画（老盒子 GPU 弱，海报一多就掉帧）
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.12 else 0.2).build() }
         .diskCache { DiskCache.Builder().directory(cacheDir.resolve("img")).maxSizeBytes(200L shl 20).build() }
-        .crossfade(true)
+        .crossfade(!lowRam)
         // 低内存机器（老电视盒）用 RGB565，图片内存减半
-        .allowRgb565((getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice)
+        .allowRgb565(lowRam)
         .respectCacheHeaders(false)
         .build()
 }

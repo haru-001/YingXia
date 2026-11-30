@@ -87,7 +87,46 @@ object Vault {
      */
     @Volatile private var dek: ByteArray? = null
     private val dekFile get() = File(dir, "dek.bin")
-    private fun saveDek(k: ByteArray) { val t = File(dir, "dek.tmp"); t.writeBytes(k); t.renameTo(dekFile); dek = k }
+    /** 4.5.0 起：DEK 用 Android Keystore 里的硬件密钥再包一层存成 dek.ks，root 后直接读文件也拿不到明文 */
+    private val dekKsFile get() = File(dir, "dek.ks")
+    private const val KS_ALIAS = "filmbox_dek_wrap"
+
+    private fun ksKey(): javax.crypto.SecretKey? {
+        if (android.os.Build.VERSION.SDK_INT < 23) return null
+        return runCatching {
+            val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (ks.getKey(KS_ALIAS, null) as? javax.crypto.SecretKey) ?: javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(android.security.keystore.KeyGenParameterSpec.Builder(KS_ALIAS, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+                generateKey()
+            }
+        }.getOrNull()
+    }
+    private fun ksWrap(k: ByteArray): ByteArray? = runCatching {
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, ksKey() ?: return null)
+        c.iv + c.doFinal(k)   // Keystore 自己生成 12 字节 IV
+    }.getOrNull()
+    private fun ksUnwrap(b: ByteArray): ByteArray? = runCatching {
+        val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, ksKey() ?: return null, GCMParameterSpec(128, b, 0, 12))
+        c.doFinal(b, 12, b.size - 12).takeIf { it.size == 32 }
+    }.getOrNull()
+
+    private fun saveDek(k: ByteArray) {
+        dek = k
+        // 能用 Keystore 就只存包过的；包好后先解一遍核对，确认无误才删明文。老盒子（安卓 5）或 Keystore 坏了就退回明文存
+        val w = ksWrap(k)
+        if (w != null && ksUnwrap(w)?.contentEquals(k) == true) {
+            val t = File(dir, "dek.ks.tmp"); t.writeBytes(w); t.renameTo(dekKsFile); dekFile.delete()
+        } else { val t = File(dir, "dek.tmp"); t.writeBytes(k); t.renameTo(dekFile) }
+    }
+    private fun loadDek(): ByteArray? {
+        if (dekKsFile.exists()) ksUnwrap(dekKsFile.readBytes())?.let { return it }
+        // 旧版明文：读出来顺手迁移成 Keystore 包装
+        val plain = runCatching { dekFile.readBytes().takeIf { it.size == 32 } }.getOrNull() ?: return null
+        saveDek(plain)
+        return plain
+    }
     /** 现在能不能直接加密（不用解锁） */
     fun canSeal() = key != null || dek != null || !isSetUp()
     private fun sealKey(): ByteArray = key ?: dek ?: synchronized(this) {
@@ -111,7 +150,7 @@ object Vault {
         appCtx = ctx.applicationContext
         dir = File(ctx.filesDir, "vault").apply { mkdirs() }
         File(dir, "thumbs").mkdirs()
-        dek = runCatching { dekFile.readBytes().takeIf { it.size == 32 } }.getOrNull()
+        dek = runCatching { loadDek() }.getOrNull()
         loadIndex()
     }
 

@@ -47,8 +47,22 @@ object Live {
     /** 测速结果：频道 key → 是否有能连上的线路 */
     val alive = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
+    /** 收藏的台（频道 key），在直播页最前面单独一组 */
+    val favs = MutableStateFlow<Set<String>>(emptySet())
+    /** 最近看过的台（频道 key，新的在前，最多 30 个）；第一个就是「上次看的台」 */
+    val recent = MutableStateFlow<List<String>>(emptyList())
+
     fun init(ctx: Context) {
         cache = File(ctx.filesDir, "live.json")
+        runCatching { favs.value = JSONArray(sp.getString("live_favs", "[]")).let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } }
+        runCatching { recent.value = JSONArray(sp.getString("live_recent", "[]")).let { a -> (0 until a.length()).map { a.getString(it) } } }
+        // 测速结果 24 小时内有效，下次打开直播页直接显示哪些台能连
+        runCatching {
+            if (System.currentTimeMillis() - sp.getLong("live_alive_t", 0) < 24 * 3600_000L) {
+                val o = JSONObject(sp.getString("live_alive", "{}")!!)
+                alive.value = o.keys().asSequence().associateWith { o.getBoolean(it) }
+            }
+        }
         runCatching {
             val o = JSONObject(cache.readText())
             updatedAt.value = o.optLong("t")
@@ -94,7 +108,9 @@ object Live {
             val all = results.mapNotNull { it.second.getOrNull() }.flatten()
             if (all.isEmpty()) error("所有直播源都没拉到（${fail.joinToString()}）。国内连不上 GitHub 的话，在 设置 → 检查更新 里填下载加速前缀")
             val merged = merge(all)
-            channels.value = merged; updatedAt.value = System.currentTimeMillis(); alive.value = emptyMap()
+            // 频道 key 是按台名归一的，刷新后基本不变，之前的测速结果继续用（只保留还存在的台）
+            val keys = merged.mapTo(HashSet()) { it.key }
+            channels.value = merged; updatedAt.value = System.currentTimeMillis(); alive.value = alive.value.filterKeys { it in keys }
             runCatching {
                 cache.writeText(JSONObject().put("t", updatedAt.value).put("c", JSONArray().apply {
                     merged.forEach { c -> put(JSONObject().put("n", c.name).put("g", c.group).put("l", c.logo).put("u", JSONArray(c.urls))) }
@@ -102,6 +118,28 @@ object Live {
             }
             merged.size to fail
         } finally { refreshing.value = false }
+    }
+
+    // ---------------------------------------------------------------- 收藏 / 最近
+    fun toggleFav(key: String): Boolean {
+        val on = key !in favs.value
+        favs.value = if (on) favs.value + key else favs.value - key
+        sp.edit().putString("live_favs", JSONArray(favs.value.toList()).toString()).apply()
+        return on
+    }
+    fun addRecent(key: String) {
+        if (key.isBlank()) return
+        recent.value = (listOf(key) + recent.value.filter { it != key }).take(30)
+        sp.edit().putString("live_recent", JSONArray(recent.value).toString()).apply()
+    }
+    fun byKey(key: String): Channel? = channels.value.firstOrNull { it.key == key }
+
+    /** 直播页的分组：收藏、最近 两个虚拟组排最前（有内容才显示） */
+    const val FAV = "收藏"; const val RECENT = "最近"
+    fun inGroup(group: String): List<Channel> = when (group) {
+        FAV -> channels.value.filter { it.key in favs.value }
+        RECENT -> recent.value.mapNotNull { k -> channels.value.firstOrNull { it.key == k } }
+        else -> channels.value.filter { it.group == group }
     }
 
     // ---------------------------------------------------------------- 解析
@@ -112,6 +150,8 @@ object Live {
         val out = ArrayList<Raw>()
         val t = text.removePrefix("\uFEFF")
         if (t.trimStart().startsWith("#EXTM3U") || t.contains("#EXTINF")) {
+            Regex("""(?:x-tvg-url|url-tvg)="([^"]+)"""").find(t.lineSequence().firstOrNull().orEmpty())?.groupValues?.get(1)
+                ?.split(',')?.map { it.trim() }?.filter { it.startsWith("http") }?.let { us -> tvgUrls.value = (tvgUrls.value + us).distinct().take(6) }
             var name: String? = null; var group = ""; var logo = ""
             for (line0 in t.lineSequence()) {
                 val l = line0.trim()
@@ -154,6 +194,9 @@ object Live {
     }
 
     val GROUPS = listOf("央视", "卫视", "地方", "港澳台", "影视", "少儿", "体育", "4K", "其他")
+
+    /** m3u 头里带的节目单地址（x-tvg-url / url-tvg），给 Epg 当备用 */
+    val tvgUrls = MutableStateFlow<List<String>>(emptyList())
 
     private fun groupOf(key: String, g: String, name: String): String = when {
         key.startsWith("CCTV") || key.startsWith("CGTN") -> "央视"
@@ -223,6 +266,7 @@ object Live {
             }.awaitAll()
         }
         alive.value = alive.value + res.toMap()
+        runCatching { sp.edit().putString("live_alive", JSONObject(alive.value).toString()).putLong("live_alive_t", System.currentTimeMillis()).apply() }
         ok
     }
 }

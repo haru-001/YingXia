@@ -1,0 +1,7 @@
+# 影匣的预编译规则（Baseline Profile）：安装时由 profileinstaller 交给系统提前编译，
+# 冷启动、首页滚动、打开播放器少走解释执行。Compose / Media3 / OkHttp 等库自带各自的规则，这里只写 App 自己的代码。
+HSPLcom/ggaag/filmbox/*;->**(**)**
+HSPLcom/ggaag/filmbox/ui/**;->**(**)**
+HSPLcom/ggaag/filmbox/data/**;->**(**)**
+HSPLcom/ggaag/filmbox/player/**;->**(**)**
+Lcom/ggaag/filmbox/**;

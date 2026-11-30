@@ -212,7 +212,7 @@ object Danmaku {
     fun numberOf(epTitle: String, epIndex: Int, isSeries: Boolean, rawFile: String?): Int? =
         if (rawFile != null) epNumber(rawFile) else if (isSeries) (epNumber(epTitle) ?: (epIndex + 1)) else null
 
-    suspend fun findEpisode(key: String, vodName: String, epTitle: String, epIndex: Int, isSeries: Boolean, rawFile: String? = null, year: Int? = null): Match? {
+    suspend fun findEpisode(key: String, vodName: String, epTitle: String, epIndex: Int, isSeries: Boolean, rawFile: String? = null, year: Int? = null, total: Int? = null): Match? {
         val num = numberOf(epTitle, epIndex, isSeries, rawFile)
         val movie = num == null
         bind(key)?.takeIf { it.base.isBlank() || it.base.trimEnd('/') == cur }?.let { b -> fromAnime(b.animeId, b.title, num, b.shift, true, byIndex = true)?.let { return it } }
@@ -236,6 +236,10 @@ object Danmaku {
                 return m
             }
         }
+        // 「第二季」在弹幕库里常常叫「XX篇」（鬼灭之刃 第二季 = 游郭篇 / 无限列车篇 + 游郭篇），按篇章顺序和总集数对上
+        if (num != null && season >= 2) runCatching { arcMatch(cands, name, season, num, total) }.getOrNull()?.let { m ->
+            setAutoPick(key, 0); return m
+        }
         // 兜底：服务端自动匹配
         val fileName = rawFile ?: if (num != null) "%s S%02dE%02d".format(name, season, num) else name
         val ms = runCatching { post("/api/v2/match", JSONObject().put("fileName", fileName)).optJSONArray("matches") }.getOrNull() ?: return null
@@ -249,6 +253,53 @@ object Danmaku {
         if (n1.isEmpty() || !(n1 == n2 || n1.startsWith(n2) || n2.startsWith(n1)) || (num != null && aseason != season)) return null
         val gotNum = epNumber(et.replace(Regex("""【[^】]*】"""), " ").replace(base, " "))
         return Match(m.optLong("animeId"), m.optString("animeTitle"), m.optLong("episodeId"), et.replace(Regex("""^【[^】]*】\s*"""), ""), -1, num, num == null || gotNum == num)
+    }
+
+    /**
+     * 按「篇章」找续作：同名开头、以「篇」结尾、不是配音版 / 特别篇 / 电影的条目，按年份排成第 2、3、4… 季。
+     * 知道这一季总集数时，找总集数对得上的连续几篇（比如 7 + 11 = 18 集的「第二季」）；
+     * 不知道时跳过 8 集以下的短篇（常是电影改的 TV 版），取第 season-1 篇。
+     */
+    private suspend fun arcMatch(cands: List<Anime>, name: String, season: Int, num: Int, total: Int?): Match? {
+        val n2 = norm(name)
+        class Arc(val a: Anime, val arc: String, val year: Int, val order: Long)
+        val raw = cands.mapNotNull { a ->
+            val (base, y, type) = parseAnimeTitle(a.title)
+            if (type.contains("电影") || type.contains("剧场")) return@mapNotNull null
+            val nb = norm(base)
+            if (nb == n2 || !nb.startsWith(n2)) return@mapNotNull null
+            val rest = nb.removePrefix(n2)
+            if (!rest.endsWith("篇") || a.count < 5 || Regex("中配|粤配|国语|日语|配音|版|特别|总集|音乐会|交响").containsMatchIn(rest)) return@mapNotNull null
+            Arc(a, rest, y ?: 9999, a.id)
+        }
+        val arcs = raw.groupBy { it.arc }.map { (_, l) ->
+            val rep = l.maxByOrNull { it.a.count }!!
+            Arc(rep.a, rep.arc, l.minOf { it.year }, l.minOf { it.order })
+        }.sortedWith(compareBy({ it.year }, { it.order }))
+        if (arcs.isEmpty()) return null
+        val long = arcs.filter { it.a.count > 8 }
+        val target = long.getOrNull(season - 2)?.let { arcs.indexOf(it) } ?: (season - 2)
+        var window: List<Arc>? = null
+        if (total != null && total > 0) {
+            val found = ArrayList<Pair<List<Arc>, Int>>()
+            for (i in arcs.indices) {
+                var sum = 0
+                for (j in i until arcs.size) {
+                    sum += arcs[j].a.count
+                    if (kotlin.math.abs(sum - total) <= 1) found += arcs.subList(i, j + 1) to i
+                    if (sum > total + 1) break
+                }
+            }
+            // 只认包含「这一季应在的那一篇」的组合（集数对上别的季不算），多个时取篇数少的
+            window = found.filter { (w, i) -> target in i until i + w.size }.minByOrNull { it.first.size }?.first
+        }
+        if (window == null) window = listOf(long.getOrNull(season - 2) ?: return null)
+        var k = num
+        for (arc in window) {
+            if (k <= arc.a.count) return fromAnime(arc.a.id, arc.a.title, k, 0, total != null)
+            k -= arc.a.count
+        }
+        return null
     }
 
     /** 弹幕服务第一次请求某集时常常现去源站抓，先返回 0 条；空的话隔一会再要，最多 3 次 */

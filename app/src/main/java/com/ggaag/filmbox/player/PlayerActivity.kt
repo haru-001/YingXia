@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -138,6 +139,9 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     internal val hint = mutableStateOf<String?>(null)
     internal var hintJob: Job? = null
     internal var videoView: SurfaceView? = null
+    /** 画面旋转 0/90/180/270（竖拍横放的视频用）。不为 0 时改用 TextureView 渲染，SurfaceView 转不了 */
+    internal val videoRotate = mutableIntStateOf(0)
+    internal var textureView: android.view.TextureView? = null
     internal var bgServiceOn = false
     internal var loadJob: Job? = null
     internal var triedVlc = false
@@ -407,7 +411,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     }
     /** 直播：电视台按线路顺序播（放不了 onError 里换下一条）；平台房间每次现取地址 */
     internal suspend fun playLive(item: PlayQueue.Item) {
-        liveOkMarked = false
+        liveOkMarked = false; wasPlayingLive = false
+        if (item.live == "tv") { com.ggaag.filmbox.data.Live.addRecent(item.key); loadLiveEpg(item) }
         val spec = if (item.live == "tv") {
             val u = item.lines.getOrNull(liveLine) ?: item.url
             status.value = if (item.lines.size > 1) "线路 ${liveLine + 1}/${item.lines.size}，正在连接…" else "正在连接…"
@@ -415,13 +420,72 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             MediaSpec(url, h, item.title)
         } else {
             status.value = "正在获取直播地址…"
-            val p = runCatching { com.ggaag.filmbox.data.LivePlatform.resolve(item.live, item.url) }
+            val p = runCatching { com.ggaag.filmbox.data.LivePlatform.resolve(item.live, item.url, liveQn()) }
                 .getOrElse { error.value = it.message ?: "获取直播地址失败"; buffering.value = false; return }
             MediaSpec(p.url, p.headers, item.title)
         }
         currentSpec = spec; currentStart = 0
         engine?.load(spec, 0)
     }
+    // 节目单：顶栏副标题和换台浮层里显示「正在播 / 下一档」
+    internal val liveEpg = mutableStateOf<Pair<com.ggaag.filmbox.data.Epg.Prog?, com.ggaag.filmbox.data.Epg.Prog?>?>(null)
+    internal var epgJob: Job? = null
+    internal fun loadLiveEpg(item: PlayQueue.Item) {
+        liveEpg.value = com.ggaag.filmbox.data.Epg.cached(item.key)?.let { com.ggaag.filmbox.data.Epg.nowNext(it) }
+        epgJob?.cancel(); epgJob = lifecycleScope.launch {
+            val l = com.ggaag.filmbox.data.Epg.today(item.key)
+            if (currentItem() === item) liveEpg.value = com.ggaag.filmbox.data.Epg.nowNext(l).takeIf { it.first != null || it.second != null }
+        }
+    }
+    internal fun epgLine(): String? = liveEpg.value?.let { (now, next) ->
+        listOfNotNull(now?.let { "正在播：${it.title}" }, next?.let { "${com.ggaag.filmbox.data.Epg.hm(it.start)} ${it.title}" }).joinToString("  ·  ").ifBlank { null }
+    }
+
+    // 换台浮层（遥控器上下键 / 数字键换台时显示台号、台名、节目）
+    internal val osd = mutableStateOf<String?>(null)
+    internal var osdJob: Job? = null
+    internal fun showOsd(i: Int) {
+        val it = PlayQueue.items.getOrNull(i) ?: return
+        osd.value = "${i + 1}  ${it.title}"; osdJob?.cancel(); osdJob = lifecycleScope.launch { delay(4000); osd.value = null }
+    }
+    internal fun liveSwitch(i: Int) {
+        val n = PlayQueue.items.size; if (n == 0) return
+        val k = ((i % n) + n) % n
+        playIndex(k, 0); showOsd(k)
+    }
+    // 数字键选台：按完 1.5 秒内没有新数字就跳
+    internal var digitBuf = ""
+    internal var digitJob: Job? = null
+    internal fun digit(d: Int) {
+        digitBuf = (digitBuf + d).takeLast(4)
+        osd.value = "选台  $digitBuf"; osdJob?.cancel()
+        digitJob?.cancel(); digitJob = lifecycleScope.launch {
+            delay(1500)
+            val n = digitBuf.toIntOrNull() ?: 0; digitBuf = ""
+            if (n in 1..PlayQueue.items.size) liveSwitch(n - 1) else { osd.value = "没有第 $n 个台"; delay(1500); osd.value = null }
+        }
+    }
+
+    // 卡顿自动降级：平台直播 60 秒内卡 3 次就降一档画质；电视台换下一条线路
+    internal var liveQnDown = 0
+    internal val stalls = ArrayDeque<Long>()
+    internal var wasPlayingLive = false
+    internal fun liveQn() = (com.ggaag.filmbox.data.LivePlatform.quality + liveQnDown).coerceAtMost(2)
+    internal fun onLiveStall() {
+        val now = System.currentTimeMillis()
+        stalls.addLast(now); while (stalls.isNotEmpty() && now - stalls.first() > 60_000) stalls.removeFirst()
+        if (stalls.size < 3) return
+        stalls.clear()
+        val item = currentItem() ?: return
+        if (item.live == "tv") { if (item.lines.size > 1) liveNextLine("卡顿太多", manual = true) }
+        else if (item.live == "huya" || item.live == "douyu") {
+            if (liveQn() >= 2) return
+            liveQnDown++
+            flash("网络不稳，已自动降到「${com.ggaag.filmbox.data.LivePlatform.QUALITY[liveQn()]}」", 2500)
+            loadJob?.cancel(); loadJob = lifecycleScope.launch { playLive(item) }
+        }
+    }
+
     /** 直播放不了：电视台换下一条线路；都不行才报错 */
     internal fun liveNextLine(msg: String, manual: Boolean = false): Boolean {
         val item = currentItem() ?: return false
@@ -503,7 +567,16 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         dmJob?.cancel(); dmRaw = emptyList(); dmMatch.value = null; danmuView?.setData(emptyList()); dmCount.intValue = 0
         if (!Danmaku.enabled) { dmStatus.value = "弹幕已关闭"; return }
         if (item.url.startsWith("vault://")) { dmStatus.value = "私密空间不加载弹幕"; return }
-        if (PlayQueue.isLive) { dmStatus.value = "直播不加载弹幕"; return }
+        if (PlayQueue.isLive) {
+            danmuView?.clearLive()
+            if (!com.ggaag.filmbox.data.LiveDanmaku.supported(item.live)) { dmStatus.value = if (item.live == "tv") "电视直播没有弹幕" else "这个平台暂不支持弹幕"; return }
+            dmStatus.value = "正在连接直播弹幕…"
+            dmJob = com.ggaag.filmbox.data.LiveDanmaku.connect(lifecycleScope, item.live, item.url, { st -> runOnUiThread { dmStatus.value = st + if (item.live == "bili") "（B 站不登录只推送少量弹幕）" else "" } }) { text ->
+                val d = com.ggaag.filmbox.data.Dm(0, 1, 0xFFFFFF, text)
+                if (Danmaku.filter(listOf(d)).isNotEmpty()) runOnUiThread { danmuView?.push(d); dmCount.intValue++ }
+            }
+            return
+        }
         val key = dmKey(item)
         danmuView?.offsetMs = Danmaku.offset(key)
         dmStatus.value = "正在匹配弹幕…"
@@ -518,7 +591,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     val tagSrc = if (bi == 0) "" else "（备用源${if (bases.size > 2) bi.toString() else ""}）"
                     if (bi > 0) dmStatus.value = "主源失败，正在尝试备用源…"
                     try {
-                        val found = Danmaku.findEpisode(key, a.name, item.title, a.idx, a.series, a.raw, v?.year?.take(4)?.toIntOrNull())
+                        val found = Danmaku.findEpisode(key, a.name, item.title, a.idx, a.series, a.raw, v?.year?.take(4)?.toIntOrNull(), total = if (v != null && PlayQueue.items.size > 1) PlayQueue.items.size else null)
                         if (found == null) { lastErr = "没匹配到弹幕"; continue }
                         val label = "${Danmaku.parseAnimeTitle(found.animeTitle).first} · ${found.epTitle}"
                         dmStatus.value = "正在加载：$label$tagSrc"
@@ -589,6 +662,10 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         if (playing && castDevice.value != null) { engine?.pause(); return@runOnUiThread }
         this.buffering.value = buffering; this.playing.value = playing
         if (playing) error.value = null
+        if (PlayQueue.isLive) {
+            if (buffering && wasPlayingLive) onLiveStall()
+            wasPlayingLive = playing
+        }
         if (playing && PlayQueue.isLive && !liveOkMarked) { liveOkMarked = true; currentItem()?.lines?.getOrNull(liveLine)?.let { com.ggaag.filmbox.data.Live.markOk(it) } }
         if (ended && PlayQueue.isLive) { liveReconnect("直播流断了"); return@runOnUiThread }
         if (ended) {
@@ -607,8 +684,14 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             Toast.makeText(this, "这个视频分辨率像 VR 片源，可在右上角「VR」里选择模式", Toast.LENGTH_LONG).show()
     }
     override fun onError(msg: String, fallback: Boolean) = runOnUiThread {
-        if (PlayQueue.isLive && (liveReconnect(msg) || liveNextLine(msg))) return@runOnUiThread
         val spec = currentSpec
+        // 直播：解码 / 封装不支持先换 VLC（软解兜底），网络问题再重连、换线路
+        if (PlayQueue.isLive && fallback && Vlc.available && !triedVlc && engine is ExoEngine && spec != null) {
+            triedVlc = true
+            Toast.makeText(this, "$msg，已自动切换 VLC 内核", Toast.LENGTH_SHORT).show()
+            createEngine(true); engine?.load(spec, 0); return@runOnUiThread
+        }
+        if (PlayQueue.isLive && (liveReconnect(msg) || liveNextLine(msg))) return@runOnUiThread
         if (fallback && Vlc.available && !triedVlc && engine is ExoEngine && spec != null) {
             triedVlc = true
             val p = engine?.position ?: 0L
@@ -757,8 +840,17 @@ class PlayerActivity : ComponentActivity(), EngineListener {
 
     // ---------------- 截图（PixelCopy 读 SurfaceView，Android 7.0+）
     internal fun screenshot() {
-        val v: SurfaceView? = if (vr.value.isVr) glView else videoView
         if (currentItem()?.url?.startsWith("vault://") == true) { flash("私密视频不能截图"); return }
+        textureView?.takeIf { !vr.value.isVr && videoRotate.intValue != 0 }?.bitmap?.let { raw ->
+            val bmp = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, android.graphics.Matrix().apply { postRotate(videoRotate.intValue.toFloat()) }, true)
+            lifecycleScope.launch {
+                val name = "影匣_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date()) + ".jpg"
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { saveImage(bmp, name) }.getOrNull() }
+                flash(if (ok != null) "📷 已保存到 $ok" else "截图保存失败")
+            }
+            return
+        }
+        val v: SurfaceView? = if (vr.value.isVr) glView else videoView
         if (v == null || v.width <= 0 || Build.VERSION.SDK_INT < 24) { flash("当前不支持截图"); return }
         val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         runCatching {
@@ -822,10 +914,24 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> { engine?.pause(); return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(30); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-30); return true }
-                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (index.intValue < PlayQueue.items.size - 1) playIndex(index.intValue + 1, 0); return true }
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_CHANNEL_UP -> { if (index.intValue > 0) playIndex(index.intValue - 1, 0); return true }
+                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (PlayQueue.isLive) liveSwitch(index.intValue + 1) else if (index.intValue < PlayQueue.items.size - 1) playIndex(index.intValue + 1, 0); return true }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_CHANNEL_UP -> { if (PlayQueue.isLive) liveSwitch(index.intValue - 1) else if (index.intValue > 0) playIndex(index.intValue - 1, 0); return true }
             }
             val idle = !showControlsS.value && panelS.value.isEmpty() && castDevice.value == null
+            // 直播：上下键换台、数字键选台、确定键调出频道列表、左右键换线路（像看电视一样）
+            if (PlayQueue.isLive && !lockedS.value && panelS.value.isEmpty()) {
+                val dg = when (code) { in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> code - KeyEvent.KEYCODE_0; in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> code - KeyEvent.KEYCODE_NUMPAD_0; else -> -1 }
+                if (dg >= 0 && PlayQueue.items.size > 1) { digit(dg); return true }
+                if (idle) when (code) {
+                    KeyEvent.KEYCODE_DPAD_UP -> { liveSwitch(index.intValue - 1); return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { liveSwitch(index.intValue + 1); return true }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> { if (PlayQueue.items.size > 1) panelS.value = "eps" else showControlsS.value = true; return true }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if ((currentItem()?.lines?.size ?: 0) > 1) liveNextLine("", manual = true) else showControlsS.value = true
+                        return true
+                    }
+                }
+            }
             if (lockedS.value && panelS.value.isEmpty()) {
                 // 锁屏时：任意方向键只显示解锁按钮
                 if (code != KeyEvent.KEYCODE_BACK) { showControlsS.value = true; return super.dispatchKeyEvent(event) }
@@ -885,8 +991,16 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         LaunchedEffect(showControls, playing.value, panel) {
             if (showControls && playing.value && panel.isEmpty()) { delay(4000); showControls = false }
         }
-        BackHandler(enabled = panel.isNotEmpty() || locked || (keyMode.value && showControls && playing.value)) {
-            when { panel.isNotEmpty() -> panel = ""; locked -> showControls = true; else -> showControls = false }
+        // 返回键（遥控器）：先关面板 → 再收起控制栏 → 最后要连按两次才退出，免得看电视时误按退出
+        var lastBack by remember { mutableLongStateOf(0L) }
+        BackHandler(enabled = panel.isNotEmpty() || locked || keyMode.value || (showControls && playing.value && PlayQueue.isLive)) {
+            when {
+                panel.isNotEmpty() -> panel = ""
+                locked -> showControls = true
+                showControls -> showControls = false
+                System.currentTimeMillis() - lastBack < 2000 -> finish()
+                else -> { lastBack = System.currentTimeMillis(); flash("再按一次返回键退出播放", 2000) }
+            }
         }
 
         Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -942,7 +1056,9 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     }
                 }, modifier = Modifier.fillMaxSize(), onRelease = { renderer?.release(); renderer = null; glView = null; sensorMgr.unregisterListener(rotListener); sensorOn = false })
             } else {
-                val ratio = when (scaleMode.intValue) { 3 -> 16f / 9; 4 -> 4f / 3; else -> videoW.intValue.toFloat() / videoH.intValue.coerceAtLeast(1) }
+                val rot = videoRotate.intValue
+                val ratio0 = when (scaleMode.intValue) { 3 -> 16f / 9; 4 -> 4f / 3; else -> videoW.intValue.toFloat() / videoH.intValue.coerceAtLeast(1) }
+                val ratio = if (rot % 180 != 0) 1f / ratio0 else ratio0
                 BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val boxRatio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
                     val mod = when (scaleMode.intValue) {
@@ -950,7 +1066,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                         1 -> if (ratio > boxRatio) Modifier.fillMaxHeight().aspectRatio(ratio, true).wrapContentWidth(unbounded = true) else Modifier.fillMaxWidth().aspectRatio(ratio)
                         else -> if (ratio > boxRatio) Modifier.fillMaxWidth().aspectRatio(ratio) else Modifier.fillMaxHeight().aspectRatio(ratio, true)
                     }
-                    AndroidView(factory = { c ->
+                    if (rot == 0) AndroidView(factory = { c ->
                         SurfaceView(c).also { videoView = it }.apply {
                             holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(h: SurfaceHolder) { attachSurface(h.surface, width, height) }
@@ -958,7 +1074,23 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                                 override fun surfaceDestroyed(h: SurfaceHolder) { if (currentSurface == h.surface) attachSurface(null, 1, 1) }
                             })
                         }
-                    }, modifier = mod)
+                    }, modifier = mod, onRelease = { if (videoView === it) videoView = null })
+                    else BoxWithConstraints(mod, contentAlignment = Alignment.Center) {
+                        // 先按「转回去」的宽高摆好，再整体转过来
+                        val side = rot % 180 != 0
+                        AndroidView(factory = { c ->
+                            android.view.TextureView(c).also { textureView = it }.apply {
+                                var sf: Surface? = null
+                                surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) { sf = Surface(st).also { attachSurface(it, w, h) } }
+                                    override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) { sf?.let { attachSurface(it, w, h) } }
+                                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean { if (currentSurface == sf) attachSurface(null, 1, 1); sf?.release(); sf = null; return true }
+                                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                                }
+                            }
+                        }, modifier = Modifier.requiredSize(if (side) maxHeight else maxWidth, if (side) maxWidth else maxHeight)
+                            .graphicsLayer { rotationZ = rot.toFloat() }, onRelease = { if (textureView === it) textureView = null })
+                    }
                 }
             }
 
@@ -1062,6 +1194,12 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 Text(it, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color(0xAA000000)).padding(horizontal = 18.dp, vertical = 10.dp))
             }
+            osd.value?.let { t ->
+                Column(Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 32.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC000000)).padding(horizontal = 22.dp, vertical = 14.dp)) {
+                    Text(t, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    if (!t.startsWith("选台") && !t.startsWith("没有")) epgLine()?.let { Text(it, color = Color.White.copy(0.75f), fontSize = 13.sp, maxLines = 2) }
+                }
+            }
             gestureHint?.let {
                 val lv = gestureLevel
                 if (lv != null) {
@@ -1098,6 +1236,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                                 PlayQueue.vod?.siteName?.takeIf { it.isNotBlank() && !PlayQueue.isLocal },
                                 PlayQueue.lineName.takeIf { it.isNotBlank() },
                                 if (cur?.isDownloaded == true) "已下载 · 本地播放" else null,
+                                if (PlayQueue.isLive) epgLine() else null,
                                 engineName.value,
                             ).joinToString("  ·  ")
                             Text(sub, color = Color.White.copy(0.6f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1220,7 +1359,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 Column(Modifier.fillMaxHeight().width(360.dp).clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)).background(Color(0xF2121318))
                     .focusRequester(panelFocus).focusable().padding(20.dp)) {
                     when (panel) {
-                        "eps" -> EpisodePanel { panel = ""; playIndex(it, 0) }
+                        "eps" -> if (PlayQueue.isLive) LiveChannelPanel { panel = ""; liveSwitch(it) } else EpisodePanel { panel = ""; playIndex(it, 0) }
                         "speed" -> SpeedPanel { speed.floatValue = it; engine?.setSpeed(it); Store.defaultSpeed = it; panel = "" }
                         "vr" -> VrPanel()
                         "more" -> MorePanel()

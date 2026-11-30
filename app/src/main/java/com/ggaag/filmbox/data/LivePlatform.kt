@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
  *  - 虎牙：www.huya.com/cache.php?m=LiveList 列表；mp.huya.com profileRoom 给 FLV 地址 + 防盗链参数，直接能播
  *  - 斗鱼：gapi/rkc/directory/mixList 列表；播放要先拿 homeH5Enc 里的混淆 JS，在隐藏 WebView 里算出签名，再请求 getH5Play（见 DouyuSign）
  *  - 网易 CC：api/category/live 列表；vapi.cc.163.com/video_play_url/{ccid} 给 FLV
+ * 弹幕见 LiveDanmaku；画质 / 关注的主播 存在 prefs 里。
  */
 object LivePlatform {
     data class Cat(val name: String, val id: String)
@@ -32,6 +33,31 @@ object LivePlatform {
         CC to listOf(Cat("热门", "")),
     )
 
+    // ---------------------------------------------------------------- 画质
+    /** 0 原画 / 1 高清 / 2 流畅。B 站 h5 接口只给原画；网易 CC 只有原画 */
+    val QUALITY = listOf("原画", "高清", "流畅")
+    var quality: Int
+        get() = Store.prefs().getInt("live_qn", 0)
+        set(v) { Store.prefs().edit().putInt("live_qn", v.coerceIn(0, 2)).apply() }
+
+    // ---------------------------------------------------------------- 关注的主播
+    const val FAV_CAT = "__fav"
+    val favRooms = kotlinx.coroutines.flow.MutableStateFlow<List<Room>>(emptyList())
+    private fun loadFavs() = runCatching {
+        val a = org.json.JSONArray(Store.prefs().getString("live_room_favs", "[]"))
+        favRooms.value = (0 until a.length()).map { a.getJSONObject(it) }.map { Room(it.optString("p"), it.optString("i"), it.optString("t"), it.optString("a"), it.optString("c"), 0, it.optString("r")) }
+    }
+    fun isFav(r: Room) = favRooms.value.any { it.platform == r.platform && it.id == r.id }
+    fun toggleFav(r: Room): Boolean {
+        val on = !isFav(r)
+        favRooms.value = if (on) listOf(r) + favRooms.value else favRooms.value.filterNot { it.platform == r.platform && it.id == r.id }
+        Store.prefs().edit().putString("live_room_favs", org.json.JSONArray().apply {
+            favRooms.value.forEach { put(JSONObject().put("p", it.platform).put("i", it.id).put("t", it.title).put("a", it.anchor).put("c", it.cover).put("r", it.area)) }
+        }.toString()).apply()
+        return on
+    }
+    fun init() { loadFavs() }
+
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
     private const val UA_M = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
     private val client by lazy { Net.client.newBuilder().callTimeout(15, TimeUnit.SECONDS).build() }
@@ -44,6 +70,7 @@ object LivePlatform {
     private fun https(u: String) = if (u.startsWith("//")) "https:$u" else u.replace("http://", "https://")
 
     suspend fun rooms(platform: String, cat: String, page: Int): List<Room> = withContext(Dispatchers.IO) {
+        if (cat == FAV_CAT) return@withContext if (page == 1) favRooms.value.filter { it.platform == platform } else emptyList()
         when (platform) {
             BILI -> {
                 val a = json("https://api.live.bilibili.com/room/v1/area/getRoomList?platform=web&parent_area_id=$cat&page=$page&page_size=30&sort_type=online").optJSONArray("data")
@@ -102,7 +129,7 @@ object LivePlatform {
     }
 
     /** 取房间当前的播放地址（每次播放都现取） */
-    suspend fun resolve(platform: String, id: String): Play = withContext(Dispatchers.IO) {
+    suspend fun resolve(platform: String, id: String, qn: Int = quality): Play = withContext(Dispatchers.IO) {
         when (platform) {
             BILI -> {
                 val d = json("https://api.live.bilibili.com/room/v1/Room/playUrl?cid=$id&platform=h5&qn=10000", referer = "https://live.bilibili.com/").optJSONObject("data")
@@ -118,7 +145,12 @@ object LivePlatform {
                 val cdnOrder = listOf("AL", "HS", "HW", "TX")
                 val s = (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("sFlvUrl").isNotBlank() && it.optString("sFlvAntiCode").isNotBlank() }
                     .sortedBy { cdnOrder.indexOf(it.optString("sCdnType")).let { i -> if (i < 0) 99 else i } }.firstOrNull() ?: error("没拿到播放地址")
-                val url = https(s.optString("sFlvUrl")) + "/" + s.optString("sStreamName") + "." + s.optString("sFlvUrlSuffix", "flv").ifBlank { "flv" } + "?" + huyaAnti(s)
+                // 画质：ratio=0 原画，2000 超清，500 流畅（取房间实际有的档位）
+                val rates = runCatching { org.json.JSONArray(d.optJSONObject("liveData")?.optString("bitRateInfo")) }.getOrNull()
+                val have = (0 until (rates?.length() ?: 0)).map { rates!!.getJSONObject(it).optInt("iBitRate") }.filter { it > 0 }.sortedDescending()
+                val ratio = when (qn) { 1 -> have.firstOrNull { it <= 2000 } ?: 0; 2 -> have.lastOrNull() ?: 0; else -> 0 }
+                val url = https(s.optString("sFlvUrl")) + "/" + s.optString("sStreamName") + "." + s.optString("sFlvUrlSuffix", "flv").ifBlank { "flv" } + "?" + huyaAnti(s) +
+                    (if (ratio > 0) "&ratio=$ratio" else "")
                 Play(url, mapOf("Referer" to "https://www.huya.com/", "User-Agent" to UA))
             }
             DOUYU -> {
@@ -128,7 +160,8 @@ object LivePlatform {
                 val params = DouyuSign.sign(enc, id, did, System.currentTimeMillis() / 1000)
                 val body = okhttp3.FormBody.Builder().apply {
                     params.split('&').forEach { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { add(it[0], it[1]) } }
-                    add("cdn", ""); add("rate", "0"); add("ver", "Douyu_223061205"); add("iar", "1"); add("ive", "1"); add("hevc", "0"); add("fa", "0")
+                    // rate：0 不登录能拿到的最高档（一般蓝光 4M），3 超清，2 高清。iar=1 会让服务端自己挑，常常给 900K，所以关掉
+                    add("cdn", ""); add("rate", when (qn) { 1 -> "3"; 2 -> "2"; else -> "0" }); add("ver", "Douyu_223061205"); add("iar", "0"); add("ive", "0"); add("hevc", "0"); add("fa", "0")
                 }.build()
                 val d = client.newCall(Request.Builder().url("https://www.douyu.com/lapi/live/getH5Play/$id").post(body)
                     .header("User-Agent", UA).header("Referer", "https://www.douyu.com/").build()).execute().use { JSONObject(it.body!!.string()) }

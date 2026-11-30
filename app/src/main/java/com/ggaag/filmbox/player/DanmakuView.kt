@@ -29,6 +29,11 @@ class DanmakuView(ctx: Context) : View(ctx) {
     init { isClickable = false; isFocusable = false; setWillNotDraw(false) }
 
     fun setData(list: List<Dm>) { data = list; reset() }
+
+    /** 直播弹幕：收到一条就排进队列，下一帧上屏（积压太多时丢掉旧的，免得满屏延迟弹幕） */
+    private val liveQ = java.util.concurrent.ConcurrentLinkedQueue<Dm>()
+    fun push(d: Dm) { liveQ.add(d); while (liveQ.size > 80) liveQ.poll(); postInvalidateOnAnimation() }
+    fun clearLive() { liveQ.clear(); active.clear() }
     fun reset() { active.clear(); cursor = -1; lastT = -1 }
 
     private fun seekCursor(t: Long) {
@@ -39,10 +44,12 @@ class DanmakuView(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         super.onDraw(c)
-        if (!Danmaku.enabled || data.isEmpty() || width == 0) { if (Danmaku.enabled && data.isNotEmpty()) postInvalidateOnAnimation(); return }
+        val hasLive = liveQ.isNotEmpty() || (data.isEmpty() && active.isNotEmpty())
+        if (!Danmaku.enabled || (data.isEmpty() && !hasLive) || width == 0) { if (Danmaku.enabled && data.isNotEmpty()) postInvalidateOnAnimation(); return }
         val t = position() - offsetMs          // offset 为正 = 弹幕延后出现
         // 拖动进度 / 倒退 / 跳得太远：清屏并重新定位
-        if (cursor < 0 || t < lastT - 300 || t > lastT + 2500) { active.clear(); seekCursor(t - 200) }
+        if (data.isNotEmpty() && (cursor < 0 || t < lastT - 300 || t > lastT + 2500)) { active.clear(); seekCursor(t - 200) }
+        if (data.isEmpty() && (t < lastT - 300 || t > lastT + 2500)) active.clear()   // 直播换台 / 重连后时间轴重来
         lastT = t
 
         val dens = resources.displayMetrics.density
@@ -55,10 +62,11 @@ class DanmakuView(ctx: Context) : View(ctx) {
         val scrollDur = (8000 / Danmaku.speed).toLong()
         val gap = 24 * dens
 
-        // 新弹幕入场
+        // 新弹幕入场（点播按时间轴；直播从队列里取，时间记为现在）
         var budget = 40
-        while (cursor in data.indices && data[cursor].time <= t && budget-- > 0) {
-            val d = data[cursor++]
+        while (budget-- > 0) {
+            val d = if (cursor in data.indices && data[cursor].time <= t) data[cursor++]
+                else liveQ.poll()?.copy(time = t) ?: break
             if (t - d.time > 1500) continue
             if (d.mode == 5 && !Danmaku.showTop) continue
             if (d.mode == 4 && !Danmaku.showBottom) continue

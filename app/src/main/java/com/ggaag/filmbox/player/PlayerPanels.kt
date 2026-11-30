@@ -135,6 +135,29 @@ private val PlayerActivity.self get() = this
     }
 }
 
+/** 直播频道列表：台号 + 台名 + 正在播的节目，打开时停在当前台 */
+@Composable internal fun PlayerActivity.LiveChannelPanel(onPick: (Int) -> Unit) {
+    val list = PlayQueue.items
+    val state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (index.intValue - 3).coerceAtLeast(0))
+    Text("频道 · ${list.size}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    Text("遥控器：上下键换台，数字键直接选台，左右键换线路", color = C.Sub, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
+    androidx.compose.foundation.lazy.LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(list.size) { i ->
+            val it = list[i]; val sel = i == index.intValue
+            var now by remember(it.key) { mutableStateOf(com.ggaag.filmbox.data.Epg.cached(it.key)?.let { l -> com.ggaag.filmbox.data.Epg.nowNext(l).first?.title }) }
+            if (it.live == "tv") LaunchedEffect(it.key) { if (now == null) now = com.ggaag.filmbox.data.Epg.nowNext(com.ggaag.filmbox.data.Epg.today(it.key)).first?.title }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (sel) C.Accent.copy(0.2f) else C.Card).clickable { onPick(i) }
+                .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${i + 1}", color = if (sel) C.Accent else C.Sub, fontSize = 13.sp, modifier = Modifier.width(34.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(it.title, color = if (sel) C.Accent else Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    now?.let { t -> Text(t, color = C.Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            }
+        }
+    }
+}
+
 @Composable internal fun PlayerActivity.SpeedPanel(onPick: (Float) -> Unit) = Column(Modifier.verticalScroll(rememberScrollState())) {
     PanelTitle("播放速度")
     Text("选好的倍速会记住，下次播放沿用；播放时长按画面临时 3 倍速。", color = C.Sub, fontSize = 12.sp)
@@ -271,6 +294,16 @@ private val PlayerActivity.self get() = this
         var step by remember { mutableIntStateOf(Store.seekStepSec) }
         val steps = listOf(5, 10, 15, 30)
         ChipRow(steps.map { "${it}秒" }, steps.indexOf(step).coerceAtLeast(0)) { step = steps[it]; Store.seekStepSec = step }
+        if (!vr.value.isVr) {
+            SectionLabel("画面旋转（横拍竖放、竖拍横放的视频用，只对这次播放有效）")
+            ChipRow(listOf("不转", "90°", "180°", "270°"), videoRotate.intValue / 90) { videoRotate.intValue = it * 90 }
+        }
+        currentItem()?.takeIf { PlayQueue.isLive && it.live != "tv" }?.let { item ->
+            SectionLabel("直播画质（虎牙、斗鱼；B 站和网易 CC 只有原画）")
+            var qn by remember { mutableIntStateOf(com.ggaag.filmbox.data.LivePlatform.quality) }
+            ChipRow(com.ggaag.filmbox.data.LivePlatform.QUALITY, qn) { qn = it; com.ggaag.filmbox.data.LivePlatform.quality = it; liveQnDown = 0; playIndex(index.intValue, 0) }
+            Text("网络不稳时会自动降一档（60 秒内卡 3 次）。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        }
         SectionLabel("屏幕方向")
         ChipRow(rotateNames, rotateMode.intValue) { setRotate(it) }
         Text("自动：竖着拍的视频竖屏放，其它横屏。顶栏的旋转按钮可以临时横竖互换。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
