@@ -9,7 +9,7 @@ import java.net.URLEncoder
 
 /** 豆瓣热门（热搜榜）+ 搜索联想。只用来给搜索框出词，不涉及播放。 */
 object Douban {
-    data class Hot(val title: String, val info: String, val rate: String)
+    data class Hot(val title: String, val info: String, val rate: String, val cover: String = "")
     data class Suggest(val title: String, val year: String, val sub: String, val episode: String)
 
     private const val UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
@@ -23,7 +23,7 @@ object Douban {
         val tag = URLEncoder.encode("热门", "UTF-8")
         val body = Net.strictClient.newCall(req("https://movie.douban.com/j/search_subjects?type=$type&tag=$tag&page_limit=30&page_start=0")).execute().use { it.body!!.string() }
         val a = JSONObject(body).optJSONArray("subjects") ?: JSONArray()
-        (0 until a.length()).map { a.getJSONObject(it) }.map { Hot(it.optString("title"), it.optString("episodes_info"), it.optString("rate")) }
+        (0 until a.length()).map { a.getJSONObject(it) }.map { Hot(it.optString("title"), it.optString("episodes_info"), it.optString("rate"), it.optString("cover")) }
             .filter { it.title.isNotBlank() }.also { cache[type] = System.currentTimeMillis() to it }
     }
 

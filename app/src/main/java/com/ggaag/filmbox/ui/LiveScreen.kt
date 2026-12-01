@@ -45,7 +45,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun LiveScreen(nav: NavHostController) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf("电视直播") + LivePlatform.PLATFORMS.map { it.second }
+    // 儿童模式：只有电视直播的少儿频道，没有平台直播
+    val kids = com.ggaag.filmbox.data.Kids.on.collectAsState().value
+    val tabs = listOf("电视直播") + if (kids) emptyList() else LivePlatform.PLATFORMS.map { it.second }
+    if (tab >= tabs.size) tab = 0
     Column(Modifier.fillMaxSize()) {
         TopBar("直播")
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -86,15 +89,17 @@ private fun TvLive() {
 
     // 每组台数一次算好（以前每个分组按钮都把 1000 多个台数一遍）
     val counts = remember(chans) { chans.groupingBy { it.group }.eachCount() }
-    val groups = remember(chans, favs.isEmpty(), recent.isEmpty()) {
-        listOfNotNull(Live.FAV.takeIf { favs.isNotEmpty() }, Live.RECENT.takeIf { recent.isNotEmpty() }) + Live.GROUPS.filter { (counts[it] ?: 0) > 0 }
+    val kids = com.ggaag.filmbox.data.Kids.on.collectAsState().value
+    val groups = remember(chans, favs.isEmpty(), recent.isEmpty(), kids) {
+        if (kids) listOf("少儿").filter { (counts[it] ?: 0) > 0 } else listOfNotNull(Live.FAV.takeIf { favs.isNotEmpty() }, Live.RECENT.takeIf { recent.isNotEmpty() }) + Live.GROUPS.filter { (counts[it] ?: 0) > 0 }
     }
-    if (groups.isNotEmpty() && group !in groups) group = groups.first { it != Live.FAV && it != Live.RECENT }
-    val shown = remember(chans, group, onlyAlive, alive, favs, recent, query) {
+    if (groups.isNotEmpty() && group !in groups) group = groups.firstOrNull { it != Live.FAV && it != Live.RECENT } ?: groups.first()
+    val shown = remember(chans, group, onlyAlive, alive, favs, recent, query, kids) {
         val q = query.trim().uppercase()
         // 搜索时在全部频道里找（台名或归一后的名字包含关键字）
         (if (q.isNotEmpty()) chans.filter { it.name.uppercase().contains(q) || it.key.contains(Live.norm(q)) } else Live.inGroup(group))
             .filter { !onlyAlive || alive[it.key] == true }
+            .filter { !kids || it.group == "少儿" }
     }
 
     fun play(c: Live.Channel, list: List<Live.Channel> = shown) {

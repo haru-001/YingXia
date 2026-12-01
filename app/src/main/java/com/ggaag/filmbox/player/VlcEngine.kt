@@ -91,6 +91,7 @@ class VlcEngine(private val ctx: Context) : Engine {
                     val t = mp.currentVideoTrack
                     if (t != null && t.width > 0) { heavy = t.width.toLong() * t.height > 3840L * 2160; listener?.onVideoSize(t.width, t.height) }
                 }
+                VlcPlayer.Event.ESAdded, VlcPlayer.Event.ESDeleted -> listener?.onTracks()
             }
         }
     }
@@ -142,5 +143,12 @@ class VlcEngine(private val ctx: Context) : Engine {
     override val duration get() = if (len > 0) len else mp.length
     override val buffered get() = mp.time
     override val isPlaying get() = mp.isPlaying
+    // 音轨（5.0.0）。内嵌字幕 VLC 这里不画（没接字幕层），要看内嵌字幕请用 Exo 内核；外挂字幕两个内核都能用
+    override fun audioTracks(): List<TrackInfo> {
+        val cur = mp.audioTrack
+        return (mp.audioTracks ?: emptyArray()).filter { it.id >= 0 }.map { TrackInfo(it.id.toString(), it.name ?: "音轨 ${it.id}", "", it.id == cur) }
+    }
+    override fun selectAudio(id: String) { id.toIntOrNull()?.let { mp.setAudioTrack(it) } }
+
     override fun release() { main.removeCallbacks(checkVideo); runCatching { mp.stop(); mp.vlcVout.detachViews(); mp.release(); lib.release() } }
 }

@@ -56,6 +56,9 @@ object PlayResolver {
         Net.warm(u, t?.headers ?: site?.headers.orEmpty())
     }
 
+    /** 只看缓存，不解析 */
+    fun peek(raw: String): Target? = cached(raw)
+
     /** 清缓存用 */
     fun clearCache() = cache.clear()
 

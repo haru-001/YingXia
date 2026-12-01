@@ -73,6 +73,7 @@ object PendingNav { val route = kotlinx.coroutines.flow.MutableStateFlow<String?
 object Routes {
     const val HOME = "home"; const val LIVE = "live"; const val SEARCH = "search"; const val DL = "downloads"; const val LOCAL = "local"; const val MINE = "mine"
     const val DETAIL = "detail/{site}/{id}"; const val SOURCES = "sources"; const val HISTORY = "history"; const val FAVS = "favs"; const val SETTINGS = "settings"; const val HUB = "hub"
+    const val STATS = "stats"; const val REMOTE = "remote"; const val KIDS = "kids"
     fun detail(site: String, id: String) = "detail/${Uri.encode(site)}/${Uri.encode(id)}"
     fun search(q: String = "") = if (q.isEmpty()) SEARCH else "$SEARCH?q=${Uri.encode(q)}"
 }
@@ -119,7 +120,10 @@ fun AppRoot() {
         if (tv && route in tvRailRoutes) TvRail(nav, route)
         // 页面切换：标签页之间只淡入淡出；进入详情等二级页从右侧轻推入，返回时反向
         val isTab = { r: String? -> tabs.any { it.route == r } }
-        NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.weight(1f).fillMaxHeight(),
+        // 5.0.0：海报飞入详情页（共享元素）。电视和低内存机器不开
+        val lowRam = remember { (ctx0.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).let { it.isLowRamDevice || it.memoryClass <= 128 } }
+        com.ggaag.filmbox.ui.SharedHost(enabled = !tv && !lowRam, modifier = Modifier.weight(1f).fillMaxHeight()) {
+        NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.fillMaxSize(),
             enterTransition = {
                 if (tv || isTab(targetState.destination.route)) androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
                 else androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) + androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(260)) { it / 6 }
@@ -130,20 +134,24 @@ fun AppRoot() {
                 if (tv || isTab(initialState.destination.route)) androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160))
                 else androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) + androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(240)) { it / 6 }
             }) {
-            composable(Routes.HOME) { HomeScreen(nav) }
+            composable(Routes.HOME) { com.ggaag.filmbox.ui.WithAnim(this) { HomeScreen(nav) } }
             composable(Routes.LIVE) { LiveScreen(nav) }
             composable(Routes.SEARCH + "?q={q}", arguments = listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) {
-                SearchScreen(nav, it.arguments?.getString("q").orEmpty())
+                com.ggaag.filmbox.ui.WithAnim(this) { SearchScreen(nav, it.arguments?.getString("q").orEmpty()) }
             }
-            composable(Routes.DETAIL) { DetailScreen(nav, Uri.decode(it.arguments?.getString("site").orEmpty()), Uri.decode(it.arguments?.getString("id").orEmpty())) }
+            composable(Routes.DETAIL) { com.ggaag.filmbox.ui.WithAnim(this) { DetailScreen(nav, Uri.decode(it.arguments?.getString("site").orEmpty()), Uri.decode(it.arguments?.getString("id").orEmpty())) } }
             composable(Routes.DL) { DownloadScreen(nav) }
             composable(Routes.LOCAL) { LocalScreen(nav) }
             composable(Routes.MINE) { MineScreen(nav) }
             composable(Routes.SOURCES) { SourcesScreen(nav) }
             composable(Routes.HISTORY) { HistoryScreen(nav) }
-            composable(Routes.FAVS) { FavScreen(nav) }
+            composable(Routes.FAVS) { com.ggaag.filmbox.ui.WithAnim(this) { FavScreen(nav) } }
+            composable(Routes.STATS) { StatsScreen(nav) }
+            composable(Routes.REMOTE) { RemoteScreen(nav) }
+            composable(Routes.KIDS) { KidsScreen(nav) }
             composable(Routes.SETTINGS) { SettingsScreen(nav) }
             composable(Routes.HUB) { SourceHubScreen(nav) }
+        }
         }
       }
     }

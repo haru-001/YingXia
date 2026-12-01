@@ -69,7 +69,7 @@ class SearchVm : ViewModel() {
             CmsApi.searchAll(k).collect { r ->
                 siteStats.add(r)
                 // 按匹配度插入：同名排前面
-                r.list.forEach { v -> results.add(v) }
+                r.list.filter(com.ggaag.filmbox.data.Kids::allow).forEach { v -> results.add(v) }
                 val sorted = results.sortedByDescending { CmsApi.matchScore(k, it.name) }
                 results.clear(); results.addAll(sorted)
                 if (busy && SearchCache.settled(k, siteStats.size, total, results)) busy = false
@@ -129,6 +129,8 @@ fun SearchScreen(nav: NavHostController, initial: String, vm: SearchVm = viewMod
             }
             Spacer(Modifier.width(10.dp))
             Text("搜索", color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { kb?.hide(); vm.search(text); history = Store.searchHistory })
+            // 电视上遥控器打字太累：手机扫码输入（5.0.0）
+            if (LocalIsTv.current) { Spacer(Modifier.width(12.dp)); Text("📱 手机输入", color = C.Sub, fontSize = 14.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { nav.navigate(com.ggaag.filmbox.Routes.REMOTE) }.padding(horizontal = 10.dp, vertical = 6.dp)) }
         }
 
         if (!vm.searched && suggests.isNotEmpty() && text.isNotBlank()) {
@@ -213,7 +215,7 @@ fun HealthDot(siteKey: String) {
 @Composable
 private fun SearchRow(v: Vod, sources: Int = 1, fastestMs: Long? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
-        Box(Modifier.width(92.dp).aspectRatio(0.7f).clip(RoundedCornerShape(10.dp))) { Poster(v.pic, Modifier.fillMaxSize()) }
+        Box(Modifier.width(92.dp).aspectRatio(0.7f).sharedPoster(v.siteKey + "|" + v.id).clip(RoundedCornerShape(10.dp))) { Poster(v.pic, Modifier.fillMaxSize()) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
             Text(v.name, color = C.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)

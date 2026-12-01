@@ -33,6 +33,7 @@ object Store {
         _history.value = runCatching { db.history().all() }.getOrDefault(emptyList())
         _favs.value = runCatching { db.favs().all() }.getOrDefault(emptyList())
         _currentSite.value = sp.getString("current_site", "") ?: ""
+        loadFolders()
         com.ggaag.filmbox.player.AdRules.imported = sp.getString("ad_rules", "") ?: ""
     }
 
@@ -104,8 +105,9 @@ object Store {
     private val historyWriter = Runnable { pendingHistory?.let { pendingHistory = null; runCatching { db.history().put(it); db.history().trim() } } }
     private fun saveHistoryLater() { ioHandler.removeCallbacks(historyWriter); ioHandler.postDelayed(historyWriter, 2000) }
     fun flushHistory() { ioHandler.removeCallbacks(historyWriter); historyWriter.run() }
-    fun clearHistory() { ioHandler.removeCallbacks(historyWriter); pendingHistory = null; _history.value = emptyList(); io { db.history().clear() } }
+    fun clearHistory() { _history.value.forEach { tomb("h", it.siteKey + "|" + it.vodId) }; ioHandler.removeCallbacks(historyWriter); pendingHistory = null; _history.value = emptyList(); io { db.history().clear() } }
     fun removeHistory(h: HistoryItem) {
+        tomb("h", h.siteKey + "|" + h.vodId)
         _history.value = _history.value - h
         if (pendingHistory?.let { it.siteKey == h.siteKey && it.vodId == h.vodId } == true) pendingHistory = null
         io { db.history().delete(h.siteKey, h.vodId) }
@@ -126,12 +128,41 @@ object Store {
         if (_favs.value.any { it.siteKey == siteKey && it.vodId == vodId && it.updated })
             saveFavs(_favs.value.map { if (it.siteKey == siteKey && it.vodId == vodId) it.copy(updated = false) else it })
     }
+    // ---------- 多设备同步用（5.0.0） ----------
+    /** 删除记录（墓碑）：同步时别的设备上更早的同一条不会再被合并回来。kind = h 记录 / f 收藏 */
+    private fun tomb(kind: String, key: String) = runCatching {
+        val o = JSONObject(sp.getString("sync_del", "{}")!!)
+        o.put("$kind|$key", System.currentTimeMillis())
+        // 只留最近 1000 条
+        if (o.length() > 1000) o.keys().asSequence().toList().sortedBy { o.getLong(it) }.take(o.length() - 1000).forEach { o.remove(it) }
+        sp.edit().putString("sync_del", o.toString()).apply()
+    }
+    fun tombs(): JSONObject = runCatching { JSONObject(sp.getString("sync_del", "{}")!!) }.getOrDefault(JSONObject())
+    fun saveTombs(o: JSONObject) { sp.edit().putString("sync_del", o.toString()).apply() }
+    /** 同步合并后整体替换 */
+    fun replaceHistory(l: List<HistoryItem>) { flushHistory(); _history.value = l.sortedByDescending { it.time }.take(300); io { db.history().replaceAll(_history.value) } }
+    fun replaceFavs(l: List<FavItem>) { _favs.value = l.sortedByDescending { it.time }; io { db.favs().replaceAll(_favs.value) } }
+
+    // ---------- 收藏夹（5.0.0）：想看 / 在追 / 看完，存在 prefs 里，不动数据库 ----------
+    val FOLDERS = listOf("want" to "想看", "watching" to "在追", "done" to "看完")
+    private val _folders = MutableStateFlow<Map<String, String>>(emptyMap())
+    val folders: StateFlow<Map<String, String>> = _folders
+    private fun loadFolders() { _folders.value = runCatching { JSONObject(sp.getString("fav_folder", "{}")!!).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrDefault(emptyMap()) }
+    fun setFolder(key: String, folder: String?) {
+        val m = _folders.value.toMutableMap(); if (folder == null) m.remove(key) else m[key] = folder
+        _folders.value = m; sp.edit().putString("fav_folder", JSONObject(m as Map<*, *>).toString()).apply()
+    }
+    fun replaceFolders(m: Map<String, String>) { _folders.value = m; sp.edit().putString("fav_folder", JSONObject(m as Map<*, *>).toString()).apply() }
+    /** 没手动分过的：有观看记录算「在追」，否则「想看」 */
+    fun folderOf(f: FavItem): String = _folders.value[f.key] ?: if (_history.value.any { it.siteKey == f.siteKey && it.vodId == f.vodId }) "watching" else "want"
+
     /** 重新从存储加载（导入备份后） */
     fun reload() { if (::appCtx.isInitialized) init(appCtx) }
 
     fun toggleFav(v: Vod) {
         val l = _favs.value.toMutableList()
-        if (!l.removeAll { it.siteKey == v.siteKey && it.vodId == v.id }) l.add(0, FavItem(v.siteKey, v.id, v.name, v.pic, v.remarks, System.currentTimeMillis(),
+        if (l.removeAll { it.siteKey == v.siteKey && it.vodId == v.id }) tomb("f", v.siteKey + "|" + v.id)
+        else l.add(0, FavItem(v.siteKey, v.id, v.name, v.pic, v.remarks, System.currentTimeMillis(),
             runCatching { CmsApi.parseLines(v).maxOfOrNull { it.episodes.size } ?: -1 }.getOrDefault(-1)))
         saveFavs(l)
     }
@@ -206,6 +237,42 @@ object Store {
     var mediaCacheMb: Int
         get() = sp.getInt("media_cache_mb", 500)
         set(v) { sp.edit().putInt("media_cache_mb", v).apply() }
+
+    // ---------------- 5.0.0
+    /** WebDAV 多设备自动同步（记录、进度、收藏） */
+    var davAutoSync: Boolean
+        get() = sp.getBoolean("dav_auto_sync", false)
+        set(v) { sp.edit().putBoolean("dav_auto_sync", v).apply() }
+    var davLastSync: Long
+        get() = sp.getLong("dav_last_sync", 0)
+        set(v) { sp.edit().putLong("dav_last_sync", v).apply() }
+    /** HLS 分片并行预取（播放缓存开着才有用） */
+    var segPrefetch: Boolean
+        get() = sp.getBoolean("seg_prefetch", true)
+        set(v) { sp.edit().putBoolean("seg_prefetch", v).apply() }
+    /** 隧道播放（电视盒子，默认关） */
+    var tunneling: Boolean
+        get() = sp.getBoolean("tunneling", false)
+        set(v) { sp.edit().putBoolean("tunneling", v).apply() }
+    /** 卡住超过 8 秒自动换片源接着播 */
+    var autoSwitchOnStall: Boolean
+        get() = sp.getBoolean("auto_switch_stall", true)
+        set(v) { sp.edit().putBoolean("auto_switch_stall", v).apply() }
+    /** 音轨偏好：按剧记住选过的语言（key = 剧，value = 语言代码） */
+    fun audioLangFor(show: String): String? = sp.getString("alang|$show", null)
+    fun setAudioLangFor(show: String, lang: String) { sp.edit().putString("alang|$show", lang).apply() }
+    fun preferredAudioLangs(): Array<String> = arrayOf("zh", "chi", "zho")
+    // 字幕样式：大小（倍数 x100）、离底部（屏高百分比）、偏移（毫秒，只对外挂字幕）
+    var subSize: Int
+        get() = sp.getInt("sub_size", 100)
+        set(v) { sp.edit().putInt("sub_size", v).apply() }
+    var subBottom: Int
+        get() = sp.getInt("sub_bottom", 8)
+        set(v) { sp.edit().putInt("sub_bottom", v).apply() }
+    /** 射手网（assrt.net）开放接口 token，在线搜字幕用；在 assrt.net 注册后在个人页面拿 */
+    var assrtToken: String
+        get() = sp.getString("assrt_token", "") ?: ""
+        set(v) { sp.edit().putString("assrt_token", v.trim()).apply() }
 
     var hlsAdFilter: Boolean
         get() = sp.getBoolean("hls_adfilter", true)
@@ -308,6 +375,9 @@ object Store {
     }
     fun position(k: String) = posSp.getLong(posKey(k), 0L)
     fun clearPosition(k: String) = posSp.edit().remove(posKey(k)).apply()
+    /** 同步用：所有播放进度（已经是哈希过的键） */
+    fun positionsRaw(): Map<String, Long> = posSp.all.filter { (k, v) -> v is Long && !k.startsWith("vr_") && !k.startsWith("vlc_") }.mapValues { it.value as Long }
+    fun putPositionsRaw(m: Map<String, Long>) { val e = posSp.edit(); m.forEach { (k, v) -> e.putLong(k, v) }; e.apply() }
 
     fun skipIntro(key: String) = sp.getLong("skip_$key", 0L)
     fun setSkipIntro(key: String, ms: Long) = sp.edit().putLong("skip_$key", ms).apply()

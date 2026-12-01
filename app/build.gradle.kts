@@ -14,13 +14,13 @@ android {
     lint { checkReleaseBuilds = false; abortOnError = false }
     defaultConfig {
         applicationId = "com.ggaag.filmbox"
-        minSdk = 21
+        minSdk = 23  // 5.0.0 起不再支持安卓 5（Media3 1.9 要求安卓 6）
         targetSdk = 34
         // 版本号：本地编译就是下面两个值；GitHub Actions 编译时自动带上构建序号，每次编译都不一样、只增不减：
-        //   versionName 4.6.0 → 4.6.<第几次构建>，versionCode 22 → 22 * 10000 + 构建序号
+        //   versionName 5.0.0 → 5.0.<第几次构建>，versionCode 23 → 23 * 10000 + 构建序号
         // 每次发新功能版本就改这里（4.2.0/18 → 4.3.0/19 → …），之后 CI 的编译号自动接着往上走。
-        val baseCode = 22
-        val baseName = "4.6.0"
+        val baseCode = 23
+        val baseName = "5.0.0"
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = if (run != null) baseCode * 10000 + run else baseCode
         versionName = if (run != null) baseName.substringBeforeLast('.') + "." + run else baseName
@@ -44,7 +44,7 @@ android {
             buildConfigField("boolean", "TV", "true")
         }
     }
-    // 安装包文件名：YingXia_v4.6.37_Phone.apk / YingXia_v4.6.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
+    // 安装包文件名：YingXia_v5.0.37_Phone.apk / YingXia_v5.0.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
     applicationVariants.all {
         val v = this
         outputs.all {
@@ -101,14 +101,16 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-process:2.8.6")
-    val media3 = "1.8.1"  // 1.9 起 minSdk 23，为兼容安卓 5 盒子停在 1.8.x
+    val media3 = "1.9.3"  // 5.0.0 起 minSdk 23；1.10 起要 compileSdk 36，暂停在 1.9.x
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-database:$media3")  // 播放缓存 SimpleCache 的索引库（4.6.0）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.8.0+1")
+    implementation("androidx.palette:palette-ktx:1.0.0")       // 详情页按海报取色（5.0.0）
+    implementation("com.google.zxing:core:3.5.3")               // 电视端扫码遥控的二维码（5.0.0）
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     implementation("org.videolan.android:libvlc-all:3.7.2")  // 3.7.3 起要求 compileSdk 37，3.7.4+ 要 36
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.8.3")

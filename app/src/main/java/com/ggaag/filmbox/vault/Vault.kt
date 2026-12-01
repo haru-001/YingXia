@@ -128,8 +128,8 @@ object Vault {
         return plain
     }
     /** 现在能不能直接加密（不用解锁） */
-    fun canSeal() = key != null || dek != null || !isSetUp()
-    private fun sealKey(): ByteArray = key ?: dek ?: synchronized(this) {
+    fun canSeal(): Boolean { awaitInit(); return key != null || dek != null || !isSetUp() }
+    private fun sealKey(): ByteArray = awaitInit().let { key } ?: dek ?: synchronized(this) {
         dek ?: run {
             check(!isSetUp()) { "升级后需要先打开一次私密空间（输一次密码），之后加密就不用再解锁了" }
             ByteArray(32).also { SecureRandom().nextBytes(it); saveDek(it) }
@@ -150,9 +150,13 @@ object Vault {
         appCtx = ctx.applicationContext
         dir = File(ctx.filesDir, "vault").apply { mkdirs() }
         File(dir, "thumbs").mkdirs()
-        dek = runCatching { loadDek() }.getOrNull()
-        loadIndex()
+        // 5.0.0：读密钥（Keystore 解包）和解密索引放后台线程，不拖慢冷启动；用到时没读完就等它（通常早就好了）
+        Thread({
+            try { dek = runCatching { loadDek() }.getOrNull(); loadIndex() } finally { initLatch.countDown() }
+        }, "vault-init").start()
     }
+    private val initLatch = java.util.concurrent.CountDownLatch(1)
+    private fun awaitInit() { if (initLatch.count > 0) runCatching { initLatch.await(10, java.util.concurrent.TimeUnit.SECONDS) } }
 
     @Suppress("DEPRECATION")
     private val extRoot: File get() = Environment.getExternalStorageDirectory()
@@ -232,6 +236,7 @@ object Vault {
     }
 
     suspend fun setUp(pwd: String) = withContext(Dispatchers.Default) {
+        awaitInit()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         // 没设密码前就加密过视频的话，沿用那把密钥，之前加密的视频照常能看
         val d = dek ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -240,6 +245,7 @@ object Vault {
     }
 
     suspend fun unlock(pwd: String): Boolean = withContext(Dispatchers.Default) {
+        awaitInit()
         val k = dekFor(pwd) ?: return@withContext false
         onUnlocked(k); true
     }
@@ -248,6 +254,7 @@ object Vault {
 
     /** 指纹解锁拿到的主密钥（DEK） */
     fun unlockWithKey(k: ByteArray): Boolean {
+        awaitInit()
         val m = JSONObject(metaFile.readText())
         val ok = runCatching { String(gcmDec(k, unb64(m.getString("check")))) == CHECK }.getOrDefault(false)
         if (!ok) return false
@@ -262,6 +269,7 @@ object Vault {
 
     /** 改密码：只重新包装 DEK，秒级完成，指纹也不用重开 */
     suspend fun changePassword(old: String, new: String, progress: (Float) -> Unit): Boolean = withContext(Dispatchers.Default) {
+        awaitInit()
         val dek = dekFor(old) ?: return@withContext false
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         writeMeta(salt, derive(new, salt), dek)
@@ -289,7 +297,7 @@ object Vault {
             val tmp = File(dir, "index.tmp"); tmp.writeBytes(gcmEnc(k, a.toString().toByteArray())); tmp.renameTo(indexFile)
         }
     }
-    private fun updateItems(f: (List<VaultItem>) -> List<VaultItem>) { synchronized(indexLock) { _items.value = f(_items.value) }; saveIndex() }
+    private fun updateItems(f: (List<VaultItem>) -> List<VaultItem>) { awaitInit(); synchronized(indexLock) { _items.value = f(_items.value) }; saveIndex() }
 
     // ------------------------------------------------------------------ CTR（实现在 Crypto.kt，纯 JVM，单元测试可直接跑）
     fun ctrIv(iv: ByteArray, blockIndex: Long) = Crypto.ctrIv(iv, blockIndex)

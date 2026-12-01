@@ -44,7 +44,14 @@ interface EngineListener {
     fun onInfo(msg: String) {}
     /** 视频自带的全景/3D 元数据（Spherical Video V2 / st3d），stereo 用 C.STEREO_MODE_* */
     fun onVrMeta(spherical: Boolean, stereo: Int) {}
+    /** 内嵌字幕当前要显示的文字（Exo）；null = 没有字幕 */
+    fun onCues(text: String?) {}
+    /** 音轨 / 字幕轨列表变了 */
+    fun onTracks() {}
 }
+
+/** 音轨 / 字幕轨：id 由内核自己定，label 给人看 */
+data class TrackInfo(val id: String, val label: String, val lang: String, val selected: Boolean)
 
 /** 把编码格式翻成人话：HEVC 3840×2160 */
 fun describeFormat(f: Format?): String {
@@ -78,6 +85,23 @@ interface Engine {
     fun play(); fun pause(); fun seekTo(ms: Long); fun setSpeed(s: Float)
     val position: Long; val duration: Long; val buffered: Long; val isPlaying: Boolean
     fun release()
+    // 5.0.0：音轨 / 内嵌字幕
+    fun audioTracks(): List<TrackInfo> = emptyList()
+    fun selectAudio(id: String) {}
+    fun textTracks(): List<TrackInfo> = emptyList()
+    /** null = 关闭内嵌字幕 */
+    fun selectText(id: String?) {}
+}
+
+/** 轨道显示名：语言 + 标题 + 声道 */
+fun trackLabel(lang: String?, title: String?, extra: String = "", fallback: String): String {
+    val l = when (lang?.lowercase()?.substringBefore('-')) {
+        null, "", "und" -> ""
+        "zh", "chi", "zho" -> "中文"; "yue" -> "粤语"; "en", "eng" -> "英语"; "ja", "jpn" -> "日语"; "ko", "kor" -> "韩语"
+        "fr", "fre", "fra" -> "法语"; "de", "ger", "deu" -> "德语"; "es", "spa" -> "西班牙语"; "ru", "rus" -> "俄语"; "th", "tha" -> "泰语"
+        else -> lang
+    }
+    return listOf(l, title.orEmpty(), extra).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { fallback }
 }
 
 /** ExoPlayer：硬解优先、失败自动换解码器，FFmpeg 扩展补 AC3/E-AC3/DTS/TrueHD 等音频 */
@@ -90,6 +114,7 @@ class ExoEngine(private val ctx: Context) : Engine {
     /** 当前视频轨的编码描述，给报错信息用 */
     var videoDesc = ""; private set
 
+    private lateinit var trackSel: androidx.media3.exoplayer.trackselection.DefaultTrackSelector
     private val player: ExoPlayer = run {
         val rf = DefaultRenderersFactory(ctx)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -98,8 +123,13 @@ class ExoEngine(private val ctx: Context) : Engine {
             .forceEnableMediaCodecAsynchronousQueueing()
         // 多码率：默认直接锁最高画质；起播带宽估计调高，避免先放模糊的低码率再慢慢升
         val ts = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx).apply {
-            setParameters(buildUponParameters().setForceHighestSupportedBitrate(Store.maxQuality).setExceedRendererCapabilitiesIfNecessary(true))
+            setParameters(buildUponParameters().setForceHighestSupportedBitrate(Store.maxQuality).setExceedRendererCapabilitiesIfNecessary(true)
+                // 隧道播放（5.0.0，电视盒子可选）：解码直接送屏幕，4K 不掉帧、音画同步更好；不支持的机器 Exo 会自动不用
+                .setTunnelingEnabled(Store.tunneling)
+                // 字幕默认跟系统语言 / 中文
+                .setPreferredTextLanguages("zh", "chi", "zho").setPreferredAudioLanguages(*Store.preferredAudioLangs()))
         }
+        trackSel = ts
         val bw = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(ctx).setInitialBitrateEstimate(8_000_000).build()
         // 起播缓冲 0.5 秒（4.6.0，原 1 秒）：网好时更快出画面；卡顿后的重新缓冲仍要 2.5 秒，避免反复卡
         val lc = DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 120_000, 500, 2_500)
@@ -109,7 +139,12 @@ class ExoEngine(private val ctx: Context) : Engine {
                 override fun onPlaybackStateChanged(state: Int) = emit()
                 override fun onIsPlayingChanged(isPlaying: Boolean) = emit()
                 override fun onVideoSizeChanged(v: VideoSize) { if (v.width > 0) listener?.onVideoSize((v.width * v.pixelWidthHeightRatio).toInt(), v.height) }
+                override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                    val t = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+                    listener?.onCues(t.ifEmpty { null })
+                }
                 override fun onTracksChanged(tracks: Tracks) {
+                    listener?.onTracks()
                     if (reported) return
                     // 允许“超出设备标称能力”的轨道先硬解试试（很多机器标称 4K 实际能放 5K/6K VR）。
                     // 只有编码类型本身不支持时才切 VLC；真解不动会在 onPlayerError 里再切。
@@ -163,6 +198,10 @@ class ExoEngine(private val ctx: Context) : Engine {
         player.setSeekParameters(if (local) androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC else androidx.media3.exoplayer.SeekParameters.DEFAULT)
         player.setMediaSource(buildSource(spec), startMs.coerceAtLeast(0))
         player.prepare(); player.playWhenReady = true
+        prefetcher?.stop(); prefetcher = null
+        val isHls = Regex("\\.m3u8(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(spec.uri) || spec.uri.contains("/m3u8", true)
+        if (isHls && !PlayQueue.isLive && spec.uri.startsWith("http", true) && MediaCache.get(ctx) != null && Store.segPrefetch)
+            prefetcher = SegmentPrefetcher(ctx, spec.uri, spec.headers) { lastPos }.also { it.start() }
     }
 
     private fun buildSource(spec: MediaSpec): MediaSource {
@@ -188,11 +227,38 @@ class ExoEngine(private val ctx: Context) : Engine {
     override fun pause() = player.pause()
     override fun seekTo(ms: Long) = player.seekTo(ms.coerceAtLeast(0))
     override fun setSpeed(s: Float) { player.playbackParameters = PlaybackParameters(s) }
-    override val position get() = player.currentPosition
+    @Volatile private var lastPos = 0L
+    override val position get() = player.currentPosition.also { lastPos = it }
     override val duration get() = player.duration.let { if (it == C.TIME_UNSET) 0 else it }
     override val buffered get() = player.bufferedPosition
     override val isPlaying get() = player.isPlaying
-    override fun release() = player.release()
+    override fun release() { prefetcher?.stop(); player.release() }
+
+    // ---------------- 音轨 / 字幕
+    private fun groups(type: Int) = player.currentTracks.groups.filter { it.type == type }
+    private fun list(type: Int, fallback: String): List<TrackInfo> = groups(type).flatMapIndexed { gi, g ->
+        (0 until g.length).filter { g.isTrackSupported(it, true) }.map { ti ->
+            val f = g.getTrackFormat(ti)
+            val extra = if (type == C.TRACK_TYPE_AUDIO && f.channelCount > 0) when (f.channelCount) { 1 -> "单声道"; 2 -> "立体声"; 6 -> "5.1"; 8 -> "7.1"; else -> "${f.channelCount} 声道" } else ""
+            TrackInfo("$gi:$ti", trackLabel(f.language, f.label, extra, "$fallback ${gi + 1}"), f.language.orEmpty(), g.isTrackSelected(ti))
+        }
+    }
+    private fun select(type: Int, id: String) {
+        val (gi, ti) = id.split(':').map { it.toInt() }
+        val g = groups(type).getOrNull(gi) ?: return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false)
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, ti)).build()
+    }
+    override fun audioTracks() = list(C.TRACK_TYPE_AUDIO, "音轨")
+    override fun selectAudio(id: String) = select(C.TRACK_TYPE_AUDIO, id)
+    override fun textTracks() = list(C.TRACK_TYPE_TEXT, "字幕")
+    override fun selectText(id: String?) {
+        if (id == null) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        else select(C.TRACK_TYPE_TEXT, id)
+    }
+
+    // ---------------- HLS 分片并行预取（5.0.0）
+    private var prefetcher: SegmentPrefetcher? = null
 }
 
 /** 当前内核是不是 VLC（精简版里没有 VLC） */

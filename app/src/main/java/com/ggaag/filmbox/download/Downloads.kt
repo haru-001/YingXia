@@ -103,10 +103,16 @@ object Downloads {
 
     fun init(ctx: Context) {
         app = ctx.applicationContext
-        _tasks.value = runCatching { JSONArray(store.readText()).let { a -> (0 until a.length()).map { DlTask.fromJson(a.getJSONObject(it)) } } }.getOrDefault(emptyList())
-        scope.launch { com.ggaag.filmbox.vault.Vault.unlocked.collect { moveDoneToVault() } }
+        // 5.0.0：任务列表放后台读，不拖慢冷启动；增删改前等它读完
+        Thread({
+            try { _tasks.value = runCatching { JSONArray(store.readText()).let { a -> (0 until a.length()).map { DlTask.fromJson(a.getJSONObject(it)) } } }.getOrDefault(emptyList()) }
+            finally { loaded.countDown() }
+            scope.launch { com.ggaag.filmbox.vault.Vault.unlocked.collect { moveDoneToVault() } }
+        }, "dl-init").start()
     }
 
+    private val loaded = java.util.concurrent.CountDownLatch(1)
+    private fun awaitLoaded() { if (loaded.count > 0) runCatching { loaded.await(10, java.util.concurrent.TimeUnit.SECONDS) } }
     private val vaultBusy = java.util.concurrent.atomic.AtomicBoolean(false)
     /** 把标了「移入私密空间」且已下载完的任务加密搬进去；私密空间上锁时什么都不做，等下次解锁 */
     private fun moveDoneToVault() {
@@ -126,14 +132,16 @@ object Downloads {
         }
     }
 
-    @Synchronized private fun save() { runCatching { store.writeText(JSONArray().apply { _tasks.value.forEach { put(it.toJson()) } }.toString()) } }
+    @Synchronized private fun save() { awaitLoaded(); runCatching { store.writeText(JSONArray().apply { _tasks.value.forEach { put(it.toJson()) } }.toString()) } }
 
     private fun update(id: String, persist: Boolean = false, f: (DlTask) -> DlTask) {
+        awaitLoaded()
         synchronized(this) { _tasks.value = _tasks.value.map { if (it.id == id) f(it) else it } }
         if (persist) save()
     }
 
     fun add(title: String, url: String, headers: Map<String, String>, toVault: Boolean = false, meta: DlMeta? = null) {
+        awaitLoaded()
         val id = (title + url).hashCode().toUInt().toString(16) + System.currentTimeMillis().toString(36).takeLast(4)
         if (_tasks.value.any { it.status != DlStatus.FAILED && (it.url == url || (meta != null && it.meta?.group == meta.group && it.meta.epUrl == meta.epUrl)) }) return
         _tasks.value = _tasks.value.filterNot { it.status == DlStatus.FAILED && meta != null && it.meta?.group == meta.group && it.meta.epUrl == meta.epUrl }
@@ -144,6 +152,7 @@ object Downloads {
     fun pause(id: String) { jobs.remove(id)?.cancel(); update(id, true) { it.copy(status = DlStatus.PAUSED, speed = 0) }; schedule() }
     fun resume(id: String) { update(id, true) { it.copy(status = DlStatus.WAITING, error = "") }; schedule() }
     fun remove(id: String, deleteFile: Boolean = true) {
+        awaitLoaded()
         jobs.remove(id)?.cancel()
         val t = _tasks.value.firstOrNull { it.id == id }
         if (deleteFile && t != null) { File(t.file).delete(); File(dir, ".tmp_$id").deleteRecursively(); File(dir, "$id.part").delete() }

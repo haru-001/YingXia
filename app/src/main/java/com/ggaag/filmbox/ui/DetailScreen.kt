@@ -114,13 +114,15 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
         ctx.startActivity(Intent(ctx, PlayerActivity::class.java).putExtra("cast", cast))
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
+    // 5.0.0：按海报取色，背景渐变和播放按钮跟着这部片变
+    val tint = rememberPosterColor(v.pic)
+    val tintBrush = tint?.let { Brush.horizontalGradient(listOf(it, it.darken(0.35f))) }
+    val secHeader: @Composable () -> Unit = {
             Box(Modifier.fillMaxWidth()) {
                 // 背景：模糊海报（Android 12+ 真模糊，低版本用暗色渐变）
                 Box(Modifier.matchParentSize()) {
                     Poster(v.pic, Modifier.fillMaxSize().then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(30.dp) else Modifier))
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x99000000), C.Bg))))
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint?.darken(0.6f)?.copy(alpha = 0.85f) ?: Color(0x99000000), C.Bg))))
                 }
                 Column(Modifier.statusBarsPadding()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -129,7 +131,7 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
                         IconButton(onClick = { nav.navigate(Routes.search(v.name)) }) { Icon(Icons.Default.Search, null, tint = Color.White) }
                     }
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Box(Modifier.width(118.dp).aspectRatio(0.7f).clip(RoundedCornerShape(12.dp))) { Poster(v.pic, Modifier.fillMaxSize()) }
+                        Box(Modifier.width(118.dp).aspectRatio(0.7f).sharedPoster(siteKey + "|" + vodId).clip(RoundedCornerShape(12.dp))) { Poster(v.pic, Modifier.fillMaxSize()) }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(v.name, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -144,13 +146,14 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
                     }
                 }
             }
-        }
-        item {
+    }
+    val secHeaderOn = true
+    val secActions: @Composable () -> Unit = {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val playFr = remember { androidx.compose.ui.focus.FocusRequester() }
                 val tv = LocalIsTv.current
                 LaunchedEffect(v.id) { if (tv) { kotlinx.coroutines.delay(200); runCatching { playFr.requestFocus() } } }
-                GradientButton(if (hist != null) "▶ 续播 ${hist.epName}" else "▶ 立即播放", Modifier.weight(1f).then(if (tv) Modifier.widthIn(max = 360.dp) else Modifier).focusRequester(playFr)) {
+                GradientButton(if (hist != null) "▶ 续播 ${hist.epName}" else "▶ 立即播放", Modifier.weight(1f).then(if (tv) Modifier.widthIn(max = 360.dp) else Modifier).focusRequester(playFr), brush = tintBrush) {
                     if (eps.isEmpty()) Toast.makeText(ctx, "没有可播放的剧集", Toast.LENGTH_SHORT).show()
                     else if (hist != null && hist.line == line && hist.ep < eps.size) play(hist.ep, hist.position) else play(0)
                 }
@@ -164,12 +167,14 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
                 }
                 ActionIcon(Icons.Default.SwapHoriz, "换源", C.Text) { showSwitch = true }
             }
-        }
-        if (v.content.isNotBlank()) item {
+    }
+    val secActionsOn = true
+    val secContent: @Composable () -> Unit = {
             Text(v.content, color = C.Sub, fontSize = 13.sp, lineHeight = 20.sp, maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 16.dp).clickable { expanded = !expanded })
-        }
-        if (lines.size > 1) item {
+    }
+    val secContentOn = v.content.isNotBlank()
+    val secLines: @Composable () -> Unit = {
             SectionHeader("线路", "测速") { runProbe(false) }
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(lines) { i, l ->
@@ -178,8 +183,9 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
                     Chip("${l.from} (${l.episodes.size})$tag", i == line) { line = i; userPicked = true }
                 }
             }
-        }
-        item {
+    }
+    val secLinesOn = lines.size > 1
+    val secEps: @Composable () -> Unit = {
             SectionHeader(if (dlMode) "点选要下载的集" else "选集 · ${eps.size}", if (dlMode && eps.isNotEmpty()) "全部下载" else null) {
                 val todo = eps.withIndex().filter { (_, e) -> Downloads.statusFor(v.siteKey, v.id, e.url, dlTasks).let { it == null || it == DlStatus.FAILED } }
                 todo.forEach { (i, e) -> enqueueDownload(ctx, scope, v, site, line, lines.getOrNull(line)?.from.orEmpty(), i, e) }
@@ -230,7 +236,19 @@ fun DetailScreen(nav: NavHostController, siteKey: String, vodId: String) {
                 repeat((4 - shownIdx.size % 4) % 4) { Spacer(Modifier.weight(1f)) }
             }
             Spacer(Modifier.height(30.dp).navigationBarsPadding())
+    }
+    val secEpsOn = true
+    // 5.0.0：平板 / 横屏大屏（宽 ≥ 840dp，非电视）左右两栏：左边海报信息，右边线路和选集
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840 && !LocalIsTv.current
+    if (wide) Row(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(0.42f).fillMaxHeight()) {
+            item { secHeader() }; item { secActions() }; if (secContentOn) item { secContent() }
         }
+        LazyColumn(Modifier.weight(0.58f).fillMaxHeight().statusBarsPadding().padding(top = 8.dp)) {
+            if (secLinesOn) item { secLines() }; item { secEps() }
+        }
+    } else LazyColumn(Modifier.fillMaxSize()) {
+        item { secHeader() }; item { secActions() }; if (secContentOn) item { secContent() }; if (secLinesOn) item { secLines() }; item { secEps() }
     }
 
     if (showSwitch) {

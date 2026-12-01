@@ -1,5 +1,7 @@
 package com.ggaag.filmbox.ui
 
+import com.ggaag.filmbox.data.Kids
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,6 +19,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -40,6 +43,7 @@ import kotlinx.coroutines.launch
 
 class HomeVm : ViewModel() {
     var siteKey by mutableStateOf("")
+    var kids = Kids.on.value
     var cats by mutableStateOf<List<Category>>(emptyList())
     var cat by mutableStateOf<String?>(null)
     val items = mutableStateListOf<Vod>()
@@ -61,10 +65,10 @@ class HomeVm : ViewModel() {
             // 先显示上次缓存的内容（冷启动秒开），再后台刷新
             if (cats.isEmpty()) cats = CmsApi.cachedCategories(s)
             val cached = CmsApi.cachedList(s, cat)
-            if (cached != null) { items.addAll(cached.list); pageCount = cached.pageCount }
+            if (cached != null) { items.addAll(cached.list.filter(Kids::allow)); pageCount = cached.pageCount }
             runCatching { CmsApi.categories(s) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { cats = it }
             val r = CmsApi.list(s, cat, 1)
-            if (r.error.isEmpty() || cached == null) { items.clear(); items.addAll(r.list); pageCount = r.pageCount }
+            if (r.error.isEmpty() || cached == null) { items.clear(); items.addAll(r.list.filter(Kids::allow)); pageCount = r.pageCount }
             error = if (items.isEmpty()) r.error.ifBlank { null } else null
             loading = false
         }
@@ -76,7 +80,7 @@ class HomeVm : ViewModel() {
         job = viewModelScope.launch {
             loading = true
             val r = CmsApi.list(s, cat, page + 1)
-            if (r.error.isEmpty()) { page++; items.addAll(r.list.filter { n -> items.none { it.id == n.id } }) }
+            if (r.error.isEmpty()) { page++; items.addAll(r.list.filter { n -> Kids.allow(n) && items.none { it.id == n.id } }) }
             loading = false
         }
     }
@@ -92,6 +96,8 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
     val history by Store.history.collectAsState()
     val favs by Store.favs.collectAsState()
     LaunchedEffect(sources, current) { vm.ensure() }
+    val kidsOn by Kids.on.collectAsState()
+    LaunchedEffect(kidsOn) { if (vm.kids != kidsOn) { vm.kids = kidsOn; vm.cat = null; vm.reload() } }
     var showSites by remember { mutableStateOf(false) }
     if (LocalIsTv.current && sources.isNotEmpty()) { TvHome(nav, vm); return }
 
@@ -101,11 +107,11 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
             // 隐藏入口：长按 Logo 进入私密空间
             Text("影匣", fontSize = 23.sp, fontWeight = FontWeight.Black, color = C.Accent,
-                modifier = Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { com.ggaag.filmbox.vault.VaultActivity.open(ctx) }) }
+                modifier = Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { if (!Kids.on.value) com.ggaag.filmbox.vault.VaultActivity.open(ctx) }) }
                     // 电视遥控器：焦点移到 Logo 上长按确认键（无高亮，保持隐蔽）
                     .focusable().onPreviewKeyEvent { e ->
                         val k = e.nativeKeyEvent
-                        if (k.action == android.view.KeyEvent.ACTION_DOWN && (k.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER || k.keyCode == android.view.KeyEvent.KEYCODE_ENTER) && k.repeatCount == 3) {
+                        if (k.action == android.view.KeyEvent.ACTION_DOWN && (k.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER || k.keyCode == android.view.KeyEvent.KEYCODE_ENTER) && k.repeatCount == 3 && !Kids.on.value) {
                             com.ggaag.filmbox.vault.VaultActivity.open(ctx); true
                         } else false
                     })
@@ -126,7 +132,7 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
         }
 
         // ---------- 分类
-        val catList = listOf<Category?>(null) + vm.cats
+        val catList = listOf<Category?>(null) + vm.cats.filter { Kids.allowCategory(it.name) }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.fillMaxWidth().height(40.dp)) {
             items(catList) { c ->
                 val sel = vm.cat == c?.id
@@ -145,8 +151,11 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
         PullToRefreshBox(isRefreshing = vm.loading && vm.items.isEmpty(), onRefresh = { vm.reload() }, modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(108.dp), state = gridState, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
-                if (vm.cat == null && vm.items.size >= 5) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { Banner(vm.items.take(6)) { v -> nav.navigate(Routes.detail(v.siteKey, v.id)) } }
+                if (vm.cat == null && !Kids.on.value) {
+                    // 5.0.0：顶部大图改成豆瓣正在热播（带评分），点「播放」直接多源搜索；豆瓣连不上就用片源的最新内容
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        HeroCarousel(vm.items.take(6), onHot = { h -> nav.navigate(Routes.search(cleanKw(h.title))) }) { v -> nav.navigate(Routes.detail(v.siteKey, v.id)) }
+                    }
                 }
                 if (vm.cat == null && history.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -171,7 +180,7 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
                 }
                 if (vm.cat == null) item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader("最近更新") }
                 items(vm.items, key = { it.siteKey + it.id }, contentType = { "vod" }) { v ->
-                    VodCard(v.name, v.pic, v.remarks, sub = v.typeName) { nav.navigate(Routes.detail(v.siteKey, v.id)) }
+                    VodCard(v.name, v.pic, v.remarks, sub = v.typeName, sharedKey = v.siteKey + "|" + v.id) { nav.navigate(Routes.detail(v.siteKey, v.id)) }
                 }
                 if (vm.loading && vm.items.isEmpty()) items(12, contentType = { "sk" }) { SkeletonCard() }
                 if (vm.loading && vm.items.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -196,6 +205,63 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
             }
             TextButton(onClick = { showSites = false; nav.navigate(Routes.SOURCES) }, modifier = Modifier.padding(horizontal = 12.dp)) { Text("管理片源", color = C.Accent) }
             Spacer(Modifier.navigationBarsPadding().height(16.dp))
+        }
+    }
+}
+
+/** 首页大图轮播：豆瓣热播（剧集 + 电影各取前几部，有封面的） */
+@Composable
+private fun HeroCarousel(fallback: List<Vod>, onHot: (com.ggaag.filmbox.data.Douban.Hot) -> Unit, onVod: (Vod) -> Unit) {
+    var hots by remember { mutableStateOf<List<com.ggaag.filmbox.data.Douban.Hot>?>(null) }
+    LaunchedEffect(Unit) {
+        hots = runCatching {
+            val tv = com.ggaag.filmbox.data.Douban.hot("tv"); val mv = com.ggaag.filmbox.data.Douban.hot("movie")
+            (tv.take(5).zip(mv.take(5)).flatMap { listOf(it.first, it.second) }).filter { it.cover.isNotBlank() }.take(8)
+        }.getOrDefault(emptyList())
+    }
+    val h = hots
+    when {
+        h == null -> Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp).aspectRatio(16f / 8.5f).clip(RoundedCornerShape(16.dp)).shimmer())
+        h.isNotEmpty() -> HotBanner(h, onHot)
+        fallback.size >= 3 -> Banner(fallback, onVod)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HotBanner(list: List<com.ggaag.filmbox.data.Douban.Hot>, onClick: (com.ggaag.filmbox.data.Douban.Hot) -> Unit) {
+    val pager = rememberPagerState { list.size }
+    LaunchedEffect(pager) { while (true) { delay(5000); pager.animateScrollToPage((pager.currentPage + 1) % list.size) } }
+    Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) {
+        HorizontalPager(pager, contentPadding = PaddingValues(horizontal = 4.dp), pageSpacing = 10.dp) { i ->
+            val v = list[i]
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 8.5f).clip(RoundedCornerShape(16.dp)).clickable { onClick(v) }) {
+                // 竖版封面：背景放大模糊铺满，右侧放清晰的海报
+                Poster(v.cover, Modifier.fillMaxSize().then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(24.dp) else Modifier), referer = "https://movie.douban.com/")
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color(0xEE000000), Color(0x88000000), Color(0x33000000)))))
+                Box(Modifier.align(Alignment.CenterEnd).padding(14.dp).fillMaxHeight().aspectRatio(0.7f).clip(RoundedCornerShape(10.dp))) {
+                    Poster(v.cover, Modifier.fillMaxSize(), referer = "https://movie.douban.com/")
+                }
+                Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.58f).padding(start = 18.dp)) {
+                    Text("豆瓣热播", color = C.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(v.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (v.rate.isNotBlank()) { Text("★ ${v.rate}", color = C.Gold, fontSize = 14.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
+                        if (v.info.isNotBlank()) Text(v.info, color = Color.White.copy(0.75f), fontSize = 12.sp, maxLines = 1)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("▶ 播放", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(C.AccentBrush).padding(horizontal = 16.dp, vertical = 7.dp))
+                }
+            }
+        }
+        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(list.size) { i ->
+                Box(Modifier.height(4.dp).width(if (i == pager.currentPage) 14.dp else 4.dp).clip(RoundedCornerShape(2.dp))
+                    .background(if (i == pager.currentPage) C.Accent else Color.White.copy(0.5f)))
+            }
         }
     }
 }

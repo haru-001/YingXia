@@ -92,6 +92,7 @@ import com.ggaag.filmbox.data.SourceHealth
 import com.ggaag.filmbox.data.Vod
 import com.ggaag.filmbox.data.Danmaku
 import com.ggaag.filmbox.data.Store
+import com.ggaag.filmbox.data.Stats
 
 import com.ggaag.filmbox.cast.CastDevice
 import com.ggaag.filmbox.cast.Dlna
@@ -147,6 +148,76 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     internal var triedVlc = false
     internal var lastSave = 0L
     internal var renderer: VrRenderer? = null
+
+    // ---------------- 5.0.0：字幕 / 音轨 / 预加载 / 卡顿换源
+    /** 外挂字幕 */
+    internal val subCues = mutableStateOf<List<Subtitles.Cue>>(emptyList())
+    internal val subName = mutableStateOf("")
+    internal val subOffset = mutableLongStateOf(0L)
+    internal val extSubText = mutableStateOf<String?>(null)
+    /** 内嵌字幕（Exo 回调） */
+    internal val embSubText = mutableStateOf<String?>(null)
+    internal val tracksVer = mutableIntStateOf(0)
+    internal val subSize = mutableIntStateOf(Store.subSize)
+    internal val subBottom = mutableIntStateOf(Store.subBottom)
+    internal var audioAppliedFor = -1
+    internal var preloadedFor = -1
+    internal var stallSince = 0L
+    /** 儿童模式：今天的时间用完了 */
+    internal val kidsLock = mutableStateOf(false)
+    internal var everPlayed = false
+    internal val pickSub = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            val cues = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { Subtitles.parse(Subtitles.decode(it.readBytes())) } } }.getOrDefault(emptyList())
+            if (cues.isEmpty()) Toast.makeText(this@PlayerActivity, "没读出字幕（支持 srt / ass / ssa / vtt）", Toast.LENGTH_SHORT).show()
+            else setExternalSubs(cues, uri.lastPathSegment?.substringAfterLast('/') ?: "本地字幕")
+        }
+    }
+    internal fun setExternalSubs(cues: List<Subtitles.Cue>, name: String) {
+        subCues.value = cues; subName.value = name; subOffset.longValue = 0
+        if (cues.isNotEmpty()) { engine?.selectText(null); embSubText.value = null; flash("已加载字幕：${cues.size} 条") }
+    }
+    /** 选音轨：记住这部剧的语言，下一集自动用 */
+    internal fun chooseAudio(t: TrackInfo) {
+        engine?.selectAudio(t.id)
+        currentItem()?.let { if (t.lang.isNotBlank()) Store.setAudioLangFor(skipKey(it), t.lang) }
+    }
+    internal fun applyRememberedAudio() {
+        val item = currentItem() ?: return
+        if (audioAppliedFor == index.intValue) return
+        val list = engine?.audioTracks().orEmpty()
+        if (list.size < 2) return
+        audioAppliedFor = index.intValue
+        val want = Store.audioLangFor(skipKey(item)) ?: return
+        if (list.firstOrNull { it.selected }?.lang == want) return
+        list.firstOrNull { it.lang == want }?.let { engine?.selectAudio(it.id) }
+    }
+    /** 本集快放完：把下一集开头先缓存好 */
+    internal fun maybePreloadNext() {
+        val i = index.intValue
+        if (preloadedFor == i || PlayQueue.isLive || PlayQueue.isLocal || !Store.autoNext) return
+        val d = dur.longValue; val p = pos.longValue
+        if (d < 120_000 || p < d * 0.9 && d - p > 120_000) return
+        val nx = PlayQueue.items.getOrNull(i + 1) ?: return
+        preloadedFor = i
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val t = if (nx.needsResolve) { runCatching { PlayResolver.prefetch(nx.url, PlayQueue.site, PlayQueue.lineName) }; PlayResolver.peek(nx.url) }
+                else if (nx.url.startsWith("http")) PlayResolver.Target(nx.url, emptyMap()) else null
+            t?.let { NextPreloader.preload(this@PlayerActivity, it.url, it.headers) }
+        }
+    }
+    /** 点播卡住超过 8 秒（不是刚开始、不是拖进度）：换别的片源同一集接着播 */
+    internal fun checkStall() {
+        if (PlayQueue.isLive || PlayQueue.isLocal || castDevice.value != null || !Store.autoSwitchOnStall) { stallSince = 0; return }
+        if (!buffering.value || !everPlayed || error.value != null || isPausedUi) { stallSince = 0; return }
+        val now = System.currentTimeMillis()
+        if (stallSince == 0L) { stallSince = now; return }
+        if (now - stallSince > 8000) {
+            stallSince = 0
+            val p = engine?.position?.takeIf { it > 0 } ?: pos.longValue
+            if (autoSwitchSource(p)) flash("卡住太久，正在换片源接着播", 2500)
+        }
+    }
 
     internal val sensorMgr by lazy { getSystemService(Context.SENSOR_SERVICE) as SensorManager }
     internal var glView: GLSurfaceView? = null
@@ -223,10 +294,26 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         androidx.core.content.ContextCompat.registerReceiver(this, pipReceiver, IntentFilter(ACTION_PIP), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         PlaybackService.bridge = bridge
         playIndex(PlayQueue.index, PlayQueue.startPos)
+        // 外挂字幕：150ms 刷一次
+        lifecycleScope.launch {
+            while (true) {
+                val c = subCues.value
+                extSubText.value = if (c.isEmpty()) null else engine?.let { Subtitles.at(c, it.position - subOffset.longValue) }
+                delay(150)
+            }
+        }
         lifecycleScope.launch {
             while (true) {
                 if (castDevice.value == null) engine?.let { e -> pos.longValue = e.position; dur.longValue = e.duration; buf.longValue = e.buffered }
                 checkOutro()
+                maybePreloadNext(); checkStall()
+                // 观看统计 / 儿童模式计时
+                if (playing.value && castDevice.value == null) {
+                    Stats.tick(500, if (PlayQueue.isLive) "直播" else PlayQueue.vod?.typeName.orEmpty().ifBlank { if (PlayQueue.isLocal) "本地视频" else "" },
+                        if (PlayQueue.isLive) currentItem()?.title.orEmpty() else PlayQueue.vod?.name ?: currentItem()?.title.orEmpty())
+                    com.ggaag.filmbox.data.Kids.tick(500)
+                    if (com.ggaag.filmbox.data.Kids.overLimit()) { engine?.pause(); kidsLock.value = true }
+                }
                 if (sleepAt.longValue > 0 && System.currentTimeMillis() >= sleepAt.longValue) {
                     sleepAt.longValue = 0; sleepNow("⏰ 定时关闭：已暂停播放")
                 }
@@ -340,6 +427,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         val forceVlc = Vlc.available && (forceVlcArg ?: (Store.defaultEngine == 1 || Store.preferVlc(engineKey(item))))
         if (forceVlcArg == false) Store.setPreferVlc(engineKey(item), false)
         outroDone = -1; currentSpec = null
+        if (i != index.intValue) { subCues.value = emptyList(); subName.value = ""; extSubText.value = null }
+        embSubText.value = null; everPlayed = false; stallSince = 0
         index.intValue = i; title.value = buildTitle(item); error.value = null; buffering.value = true; status.value = "正在解析…"
         PlayQueue.vod?.let { v -> Store.markWatched(v.siteKey, v.id, item.key.ifBlank { item.online.ifBlank { item.url } }) }
         loadDanmaku(i)
@@ -670,7 +759,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         // 投屏中手机端不出声不播放
         if (playing && castDevice.value != null) { engine?.pause(); return@runOnUiThread }
         this.buffering.value = buffering; this.playing.value = playing
-        if (playing) error.value = null
+        if (playing) { error.value = null; everPlayed = true }
         if (PlayQueue.isLive) {
             if (buffering && wasPlayingLive) onLiveStall()
             wasPlayingLive = playing
@@ -714,6 +803,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         }
     }
     override fun onInfo(msg: String) = runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    override fun onCues(text: String?) = runOnUiThread { embSubText.value = if (subCues.value.isEmpty()) text else null }
+    override fun onTracks() = runOnUiThread { tracksVer.intValue++; applyRememberedAudio() }
     override fun onVrMeta(spherical: Boolean, stereo: Int) = runOnUiThread {
         // 用户手动设过的不覆盖；文件名已经识别出全景的也不覆盖（文件名信息通常更细，比如 180 / 鱼眼）
         if (vrSaved) return@runOnUiThread
@@ -964,7 +1055,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         return super.dispatchKeyEvent(event)
     }
     @OptIn(DelicateCoroutinesApi::class) override fun onDestroy() {
-        HlsAdFilter.onFiltered = null
+        HlsAdFilter.onFiltered = null; Thumbs.release()
         runCatching { unregisterReceiver(pipReceiver) }; stopBg(); if (PlaybackService.bridge === bridge) PlaybackService.bridge = null
         castDevice.value?.let { d -> kotlinx.coroutines.GlobalScope.launch { Dlna.stop(d) } }; saveProgress(); engine?.release(); engine = null; renderer?.release(); super.onDestroy() }
 
@@ -1178,6 +1269,12 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     })
             }
 
+            // ---------------- 字幕（外挂优先，没有就显示内嵌）
+            (extSubText.value ?: embSubText.value)?.takeIf { !vrc.isVr }?.let { t ->
+                SubtitleText(t, subSize.intValue / 100f, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(bottom = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * subBottom.intValue / 100).dp + if (showControls && !locked) 64.dp else 0.dp, start = 24.dp, end = 24.dp))
+            }
+
             // ---------------- 缓冲 / 错误
             if (error.value != null) {
                 Column(Modifier.align(Alignment.Center).clip(RoundedCornerShape(16.dp)).background(Color(0xCC000000)).padding(24.dp),
@@ -1277,12 +1374,21 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                         var dragging by remember { mutableStateOf<Float?>(null) }
                         val d = dur.longValue.coerceAtLeast(1)
                         val sliderState = remember { MutableInteractionSource() }
+                        // 拖动时在手指上方显示时间气泡；本地 / 已下载的视频再带一张画面缩略图（5.0.0）
+                        dragging?.let { f -> SeekBubble(f, (f * d).toLong()) }
                         Slider(
                             value = dragging ?: (pos.longValue.toFloat() / d).coerceIn(0f, 1f),
-                            onValueChange = { dragging = it; gestureHint = "${fmt((it * d).toLong())} / ${fmt(d)}" },
+                            onValueChange = { dragging = it },
                             onValueChangeFinished = { dragging?.let { engine?.seekTo((it * d).toLong()) }; dragging = null; gestureHint = null },
                             interactionSource = sliderState,
                             thumb = { SliderDefaults.Thumb(sliderState, colors = SliderDefaults.colors(thumbColor = Color.White), thumbSize = DpSize(if (dragging != null) 18.dp else 13.dp, if (dragging != null) 18.dp else 13.dp)) },
+                            track = { st ->
+                                // 粗一点的进度条，后面一层浅色是已缓冲的部分
+                                Box(Modifier.fillMaxWidth().height(if (dragging != null) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp)).background(Color.White.copy(0.2f))) {
+                                    Box(Modifier.fillMaxHeight().fillMaxWidth((buf.longValue.toFloat() / d).coerceIn(0f, 1f)).background(Color.White.copy(0.28f)))
+                                    Box(Modifier.fillMaxHeight().fillMaxWidth(st.value.coerceIn(0f, 1f)).background(C.AccentBrush))
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth().height(28.dp),
                             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = C.Accent, inactiveTrackColor = Color.White.copy(0.22f)),
                         )
@@ -1298,6 +1404,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                                         .clickable { panel = "danmu" }.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
                             Spacer(Modifier.weight(1f))
+                            if (!PlayQueue.isLive) TextChip(if (subCues.value.isNotEmpty()) "字幕✓" else "字幕/音轨", if (subCues.value.isNotEmpty()) C.Accent else Color.White) { panel = "subs" }
                             TextChip(if (speed.floatValue == 1f) "倍速" else "${speed.floatValue}x", if (speed.floatValue != 1f) C.Accent else Color.White) { panel = "speed" }
                             TextChip(listOf("适应", "填充", "拉伸", "16:9", "4:3")[scaleMode.intValue]) { scaleMode.intValue = (scaleMode.intValue + 1) % 5 }
                             if (PlayQueue.isLive && (currentItem()?.lines?.size ?: 0) > 1) TextChip("线路${liveLine + 1}/${currentItem()?.lines?.size}") { liveNextLine("", manual = true) }
@@ -1359,6 +1466,9 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 }
             }
 
+            // ---------------- 儿童模式：今天时间到
+            if (kidsLock.value) KidsLockOverlay()
+
             // ---------------- 右侧面板
             AnimatedVisibility(panel.isNotEmpty(), Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
                 Box(Modifier.fillMaxSize().background(Color(0x55000000)).pointerInput(Unit) { detectTapGestures { panel = "" } })
@@ -1375,6 +1485,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                         "sleep" -> SleepPanel()
                         "cast" -> CastPanel { panel = "" }
                         "danmu" -> DanmuPanel()
+                        "subs" -> SubtitlePanel()
                     }
                 }
             }

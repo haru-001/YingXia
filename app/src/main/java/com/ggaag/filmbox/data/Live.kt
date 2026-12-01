@@ -66,14 +66,15 @@ object Live {
                 alive.value = o.keys().asSequence().associateWith { o.getBoolean(it) }
             }
         }
-        runCatching {
+        // 5.0.0：频道缓存（几千个台）放后台读，冷启动不卡；读完再排后台刷新
+        Thread({ runCatching {
             val o = JSONObject(cache.readText())
             updatedAt.value = o.optLong("t")
             val a = o.getJSONArray("c")
             channels.value = (0 until a.length()).map { a.getJSONObject(it) }.map { c ->
                 Channel(c.optString("n"), c.optString("g"), c.optString("l"), c.getJSONArray("u").let { u -> (0 until u.length()).map { u.getString(it) } })
             }
-        }
+        }; if (channels.value.isNotEmpty()) runCatching { LiveWorker.schedule(ctx.applicationContext) } }, "live-init").start()
     }
 
     // ---------------------------------------------------------------- 订阅源

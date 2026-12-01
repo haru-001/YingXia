@@ -23,6 +23,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +94,16 @@ fun TvHome(nav: NavHostController, vm: HomeVm) {
     }
     val cols = 6
 
+    // 5.0.0：整屏背景跟着焦点换成那部片的海报（模糊、压暗），类似 Netflix 电视版。焦点停 300ms 才换，遥控器连按不闪
+    var backdrop by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(hero?.pic) { delay(300); backdrop = hero?.pic }
+    Box(Modifier.fillMaxSize()) {
+    Crossfade(backdrop, animationSpec = androidx.compose.animation.core.tween(500), label = "bd") { pic ->
+        if (pic != null) Box(Modifier.fillMaxSize()) {
+            Poster(pic, Modifier.fillMaxSize().graphicsLayer { alpha = 0.32f }.then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(40.dp) else Modifier))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x66000000), 0.5f to Color(0xCC000000), 1f to C.Bg)))
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         // ---------- 顶部：焦点影片大图
         Box(Modifier.fillMaxWidth().height(190.dp)) {
@@ -121,7 +132,7 @@ fun TvHome(nav: NavHostController, vm: HomeVm) {
         }
 
         // ---------- 分类 + 片源
-        val catList = listOf<Category?>(null) + vm.cats
+        val catList = listOf<Category?>(null) + vm.cats.filter { com.ggaag.filmbox.data.Kids.allowCategory(it.name) }
         LazyRow(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             item { TvPill(Store.source(current)?.name ?: "片源", Icons.Default.Dns, false) { showSites = true } }
             items(catList) { c -> TvPill(c?.name ?: "推荐", null, vm.cat == c?.id) { vm.selectCat(c?.id) } }
@@ -167,6 +178,7 @@ fun TvHome(nav: NavHostController, vm: HomeVm) {
                 Empty(vm.error?.let { "加载失败：$it" } ?: "这个分类暂时没有内容") { GradientButton("重新加载") { vm.reload() } }
             }
         }
+    }
     }
 
     if (showSites) {

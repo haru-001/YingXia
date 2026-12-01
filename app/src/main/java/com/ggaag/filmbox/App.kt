@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.coroutineScope
+import kotlinx.coroutines.launch
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
@@ -14,29 +16,37 @@ import com.ggaag.filmbox.data.Store
 import com.ggaag.filmbox.download.Downloads
 import com.ggaag.filmbox.vault.Vault
 
+@OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
 class App : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         com.ggaag.filmbox.data.CrashLog.install(this)
-        Store.init(this); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this); com.ggaag.filmbox.data.DouyuSign.init(this)
+        Store.init(this); com.ggaag.filmbox.data.Kids.init(); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this); com.ggaag.filmbox.data.DouyuSign.init(this)
         com.ggaag.filmbox.data.Epg.init(this); com.ggaag.filmbox.data.LivePlatform.init()
-        if (com.ggaag.filmbox.data.Live.channels.value.isNotEmpty()) com.ggaag.filmbox.data.LiveWorker.schedule(this)
         com.ggaag.filmbox.data.CmsApi.diskDir = java.io.File(cacheDir, "cms")
         com.ggaag.filmbox.data.SourceHealth.init(this)
         // App 退到后台时上锁加密库：可设宽限期；选文件等系统弹窗期间(holdLock)不锁，但最多放宽 10 分钟，避免标志没复位导致永远不锁
         val h = android.os.Handler(mainLooper)
         val lockNow = Runnable { if (Store.vaultAutoLock) { Vault.holdLock = false; Vault.lock() } }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) { h.removeCallbacks(lockNow) }
+            override fun onStart(owner: LifecycleOwner) {
+                h.removeCallbacks(lockNow)
+                // 5.0.0：多设备同步——回到前台拉一次
+                androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.coroutineScope.launch { com.ggaag.filmbox.data.Sync.auto() }
+            }
             override fun onStop(owner: LifecycleOwner) {
                 Store.flushHistory()
+                // 切后台推一次（看完一集切走，另一台设备马上能接着看）
+                kotlinx.coroutines.GlobalScope.launch { com.ggaag.filmbox.data.Sync.auto(30_000) }
+                com.ggaag.filmbox.data.Stats.flush()
                 if (!Store.vaultAutoLock || !Vault.unlocked.value) return
                 h.removeCallbacks(lockNow)
                 val delay = if (Vault.holdLock) 10 * 60_000L else Store.vaultLockDelay * 1000L
                 if (delay <= 0) lockNow.run() else h.postDelayed(lockNow, delay)
             }
         })
-        com.ggaag.filmbox.data.FollowWorker.schedule(this)
+        // WorkManager 排期也放到首帧之后
+        h.post { com.ggaag.filmbox.data.FollowWorker.schedule(this); com.ggaag.filmbox.data.SyncWorker.schedule(this) }
     }
 
     private val lowRam by lazy { (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).let { it.isLowRamDevice || it.memoryClass <= 128 } }

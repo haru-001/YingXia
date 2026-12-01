@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,9 +67,20 @@ fun MineScreen(nav: NavHostController) {
             Stat("${sources.size}", "片源", Modifier.weight(1f)) { nav.navigate(Routes.SOURCES) }
         }
         Spacer(Modifier.height(16.dp))
+        val kids by com.ggaag.filmbox.data.Kids.on.collectAsState()
+        if (kids) {
+            // 儿童模式：只留退出入口
+            Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+                MineRow(Icons.Default.ChildCare, "儿童模式进行中", "今天已看 ${com.ggaag.filmbox.data.Kids.usedMin()} 分钟；退出需要家长密码") { nav.navigate(Routes.KIDS) }
+            }
+            return@Column
+        }
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             // 观看记录 / 收藏 / 下载 / 片源管理 已经在上面的数字栏里，这里不重复
             MineRow(Icons.Default.Storefront, "源库", "订阅资源站或 TVBox 配置，测速后一键加入") { nav.navigate(Routes.HUB) }
+            MineRow(Icons.Default.BarChart, "观看统计", "每周、每年看了多久，最爱看什么") { nav.navigate(Routes.STATS) }
+            MineRow(Icons.Default.QrCode2, "手机扫码遥控", if (LocalIsTv.current) "手机扫一扫，打字搜索、推送视频、加片源" else "在电视上打开这一项，用手机扫码") { nav.navigate(Routes.REMOTE) }
+            MineRow(Icons.Default.ChildCare, "儿童模式", "只看动画少儿内容，可限每天时长") { nav.navigate(Routes.KIDS) }
             MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间、主题、备份、更新") { nav.navigate(Routes.SETTINGS) }
             ClearCacheRow()
             if (Store.vaultEntryVisible) { val ctx = LocalContext.current; MineRow(Icons.Default.Lock, "私密空间") { com.ggaag.filmbox.vault.VaultActivity.open(ctx) } }
@@ -298,12 +311,41 @@ fun HistoryScreen(nav: NavHostController) {
 @Composable
 fun FavScreen(nav: NavHostController) {
     val favs by Store.favs.collectAsState()
+    val folders by Store.folders.collectAsState()
+    val history by Store.history.collectAsState()
+    // 5.0.0：收藏夹分组：全部 / 想看 / 在追 / 看完；长按海报改分组
+    var tab by rememberSaveable { mutableStateOf("") }
+    var menuFor by remember { mutableStateOf<com.ggaag.filmbox.data.FavItem?>(null) }
     Column(Modifier.fillMaxSize()) {
         TopBar("我的收藏", onBack = { nav.popBackStack() })
         if (favs.isEmpty()) { Empty("还没有收藏"); return@Column }
-        LazyVerticalGrid(GridCells.Adaptive(108.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(favs.sortedByDescending { it.updated }, key = { it.siteKey + it.vodId }) { f -> VodCard(f.name, f.pic, f.remarks, sub = Store.source(f.siteKey)?.name, badge = if (f.updated) "更新" else null) { nav.navigate(Routes.detail(f.siteKey, f.vodId)) } }
+        val byFolder = remember(favs, folders, history) { favs.groupBy { Store.folderOf(it) } }
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Chip("全部 ${favs.size}", tab == "") { tab = "" } }
+            items(Store.FOLDERS) { (k, n) -> Chip("$n ${byFolder[k]?.size ?: 0}", tab == k) { tab = k } }
         }
+        val list = (if (tab == "") favs else byFolder[tab].orEmpty()).sortedByDescending { it.updated }
+        if (list.isEmpty()) { Empty("这个分组还没有片子，长按海报可以改分组"); return@Column }
+        LazyVerticalGrid(GridCells.Adaptive(108.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(list, key = { it.siteKey + it.vodId }) { f ->
+                VodCard(f.name, f.pic, f.remarks, sub = (Store.FOLDERS.firstOrNull { it.first == Store.folderOf(f) }?.second ?: "") + " · " + (Store.source(f.siteKey)?.name ?: ""),
+                    badge = if (f.updated) "更新" else null, sharedKey = f.siteKey + "|" + f.vodId, onLongClick = { menuFor = f }) { nav.navigate(Routes.detail(f.siteKey, f.vodId)) }
+            }
+        }
+    }
+    menuFor?.let { f ->
+        AlertDialog(onDismissRequest = { menuFor = null }, containerColor = C.Surface, title = { Text(f.name, color = C.Text, maxLines = 1) },
+            text = {
+                Column {
+                    Store.FOLDERS.forEach { (k, n) ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { Store.setFolder(f.key, k); menuFor = null }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("移到「$n」", color = if (Store.folderOf(f) == k) C.Accent else C.Text, modifier = Modifier.weight(1f))
+                            if (Store.folderOf(f) == k) Icon(Icons.Default.Check, null, tint = C.Accent)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menuFor = null }) { Text("关闭", color = C.Sub) } })
     }
 }
 
@@ -324,6 +366,29 @@ fun SettingsScreen(nav: NavHostController) {
             var vhw by remember { mutableStateOf(Store.vlcHw) }
             if (com.ggaag.filmbox.player.Vlc.available) MineRow(Icons.Default.Memory, "默认播放内核：${if (eng == 0) "自动" else "VLC"}", if (eng == 0) "Exo 优先，解不了的编码自动切 VLC，并记住该视频" else "所有视频都用 VLC（兼容最广）") { eng = 1 - eng; Store.defaultEngine = eng }
             if (com.ggaag.filmbox.player.Vlc.available) MineRow(Icons.Default.Memory, "VLC 硬件加速", "黑屏、花屏、绿屏时关掉，改用纯软解", trailing = { Switch(vhw, { vhw = it; Store.vlcHw = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { vhw = !vhw; Store.vlcHw = vhw }
+            // 5.0.0
+            var seg by remember { mutableStateOf(Store.segPrefetch) }
+            MineRow(Icons.Default.Speed, "分片并行预取", "m3u8 播放时后台同时下载后面几个分片，慢线路少卡顿（需要开着播放缓存）",
+                trailing = { Switch(seg, { seg = it; Store.segPrefetch = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { seg = !seg; Store.segPrefetch = seg }
+            var stall by remember { mutableStateOf(Store.autoSwitchOnStall) }
+            MineRow(Icons.Default.SwapHoriz, "卡住自动换源", "缓冲超过 8 秒，自动到其它片源找同一集，从当前位置接着播",
+                trailing = { Switch(stall, { stall = it; Store.autoSwitchOnStall = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { stall = !stall; Store.autoSwitchOnStall = stall }
+            var tun by remember { mutableStateOf(Store.tunneling) }
+            MineRow(Icons.Default.Tv, "隧道播放（电视盒子）", "解码直接送屏幕，4K 更流畅、音画更同步；不支持的盒子自动不用。出现黑屏就关掉",
+                trailing = { Switch(tun, { tun = it; Store.tunneling = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { tun = !tun; Store.tunneling = tun }
+        }
+        Text("字幕", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            var tk by remember { mutableStateOf(Store.assrtToken) }
+            var edit by remember { mutableStateOf(false) }
+            MineRow(Icons.Default.Subtitles, "射手网 token：${if (tk.isBlank()) "未填" else "已填"}", "在线搜字幕用。到 assrt.net 免费注册，个人页面里复制 token") { edit = true }
+            if (edit) {
+                var t by remember { mutableStateOf(tk) }
+                AlertDialog(onDismissRequest = { edit = false }, containerColor = C.Surface, title = { Text("射手网 token", color = C.Text) },
+                    text = { OutlinedTextField(t, { t = it }, singleLine = true, colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth()) },
+                    confirmButton = { TextButton(onClick = { Store.assrtToken = t; tk = t.trim(); edit = false }) { Text("保存", color = C.Accent) } },
+                    dismissButton = { TextButton(onClick = { edit = false }) { Text("取消", color = C.Sub) } })
+            }
         }
         Text("下载", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(16.dp)) {
@@ -482,6 +547,14 @@ private fun BackupSettings() {
             }
             MineRow(Icons.Default.CloudUpload, if (busy == "up") "上传中…" else "备份到网盘") { run("up") { Backup.davUpload(ctx); "已备份到网盘" } }
             MineRow(Icons.Default.CloudDownload, if (busy == "down") "下载中…" else "从网盘恢复") { run("down") { "已恢复 ${Backup.davDownload(ctx)} 项数据" } }
+            // 5.0.0：多设备自动同步
+            var auto by remember { mutableStateOf(Store.davAutoSync) }
+            val last = Store.davLastSync
+            MineRow(Icons.Default.Sync, "多设备自动同步", "观看记录、进度、收藏自动合并；打开 App、切后台、每 6 小时同步" + if (last > 0) "。上次 " + java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(last)) else "",
+                trailing = { Switch(auto, { auto = it; Store.davAutoSync = it; com.ggaag.filmbox.data.SyncWorker.schedule(ctx); if (it) run("sync") { val (h, f) = com.ggaag.filmbox.data.Sync.run(); "已同步：$h 条记录、$f 个收藏" } }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) {
+                auto = !auto; Store.davAutoSync = auto; com.ggaag.filmbox.data.SyncWorker.schedule(ctx)
+            }
+            if (auto) MineRow(Icons.Default.Refresh, if (busy == "sync") "同步中…" else "现在同步一次") { run("sync") { val (h, f) = com.ggaag.filmbox.data.Sync.run(); "已同步：$h 条记录、$f 个收藏" } }
         }
     }
     if (davDialog) {
