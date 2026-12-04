@@ -63,6 +63,7 @@ object PlayResolver {
     fun clearCache() = cache.clear()
 
     suspend fun resolve(ctx: Context, raw: String, site: Source?, flag: String = ""): Target {
+        if (raw.startsWith(Shorts.SCHEME)) return Shorts.resolveScheme(raw)   // 短视频全屏（5.1.0）
         cached(raw)?.let { return it }
         if (needsVipParse(raw, flag)) vipResolve(ctx, raw, flag)?.let { return remember(raw, it) }
         return remember(raw, resolveRaw(ctx, raw, site))

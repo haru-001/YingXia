@@ -41,6 +41,7 @@ private data class RailItem(val route: String, val label: String, val icon: Imag
 private val railItems = listOf(
     RailItem(Routes.SEARCH, "搜索", Icons.Default.Search),
     RailItem(Routes.HOME, "首页", Icons.Default.Home),
+    RailItem(Routes.SHORTS, "短视频", Icons.Default.SmartDisplay),
     RailItem(Routes.LIVE, "直播", Icons.Default.LiveTv),
     RailItem(Routes.LOCAL, "本地", Icons.Default.VideoLibrary),
     RailItem(Routes.DL, "下载", Icons.Default.Download),
@@ -49,7 +50,7 @@ private val railItems = listOf(
     RailItem(Routes.MINE, "我的", Icons.Default.Person),
 )
 /** 这些页面显示左侧导航栏 */
-val tvRailRoutes = setOf(Routes.HOME, Routes.LIVE, Routes.LOCAL, Routes.DL, Routes.MINE, Routes.HISTORY, Routes.FAVS, Routes.SEARCH + "?q={q}")
+val tvRailRoutes = setOf(Routes.HOME, Routes.SHORTS, Routes.LIVE, Routes.LOCAL, Routes.DL, Routes.MINE, Routes.HISTORY, Routes.FAVS, Routes.SEARCH + "?q={q}")
 
 @Composable
 fun TvRail(nav: NavHostController, route: String?) {
