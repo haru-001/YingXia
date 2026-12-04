@@ -71,7 +71,6 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.navigation.NavHostController
-import com.ggaag.filmbox.data.Kids
 import com.ggaag.filmbox.data.Net
 import com.ggaag.filmbox.data.Shorts
 import com.ggaag.filmbox.data.Stats
@@ -131,11 +130,9 @@ class ShortsVm : ViewModel() {
 @Composable
 fun ShortsScreen(nav: NavHostController, vm: ShortsVm = viewModel()) {
     val ctx = LocalContext.current
-    val kids by Kids.on.collectAsState()
     val custom by Shorts.custom.collectAsState()
-    val channels = remember(kids, custom) { Shorts.CHANNELS.filter { !kids || it.key in Shorts.KIDS_CHANNELS } }
+    val channels = remember(custom) { Shorts.CHANNELS }
     var sourcesOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(kids) { if (kids && vm.channel !in Shorts.KIDS_CHANNELS && vm.channel != ShortsVm.FAV) vm.channel = channels.first().key }
     LaunchedEffect(vm.channel) { vm.ensure() }
     val favs by Shorts.favs.collectAsState()
     var searching by remember { mutableStateOf(false) }
@@ -202,8 +199,8 @@ fun ShortsScreen(nav: NavHostController, vm: ShortsVm = viewModel()) {
                         val tabs = channels.map { it.key to it.name } + (ShortsVm.FAV to "收藏")
                         itemsIndexed(tabs) { _, (k, n) -> ChannelTab(n, vm.channel == k) { if (vm.channel == k) { if (k != ShortsVm.FAV) vm.refresh() else favPlayFrom = null } else { vm.channel = k; favPlayFrom = null } } }
                     }
-                    if (!kids) IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, null, tint = Color.White) }
-                    if (!kids) IconButton(onClick = { sourcesOpen = true }) { Icon(Icons.Default.Tune, null, tint = Color.White) }
+                    IconButton(onClick = { searching = true }) { Icon(Icons.Default.Search, null, tint = Color.White) }
+                    IconButton(onClick = { sourcesOpen = true }) { Icon(Icons.Default.Tune, null, tint = Color.White) }
                 }
             }
         }
@@ -296,7 +293,7 @@ private fun ShortsPager(ch: String, items: List<Shorts.Item>, start: Int, player
     }
     LaunchedEffect(resumed) { if (resumed && !userPaused && player.mediaItemCount > 0) player.play() }
     // 统计观看时长
-    LaunchedEffect(Unit) { while (true) { delay(500); if (player.isPlaying) { Stats.tick(500, "短视频", current?.author.orEmpty()); Kids.tick(500); if (Kids.overLimit()) player.pause() } } }
+    LaunchedEffect(Unit) { while (true) { delay(500); if (player.isPlaying) { Stats.tick(500, "短视频", current?.author.orEmpty()) } } }
 
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (isTv(ctx)) runCatching { fr.requestFocus() } }

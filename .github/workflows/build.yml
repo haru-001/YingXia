@@ -1,8 +1,8 @@
 # 影匣自动构建：跑单元测试，出手机版、电视盒子版两个 APK，并自动发布到 Releases。
 #
 # 什么时候发布 Release：
-#   - 推送到 main / master，或在 Actions 页面点「Run workflow」：版本号自动 = baseName 前两段 + 构建序号（5.2.0 → 5.2.37），
-#     建 tag v5.2.37 发布 Release。每次编译都是新版本，App 在线升级能检查到。
+#   - 推送到 main / master，或在 Actions 页面点「Run workflow」：版本号自动 = baseName 前两段 + 构建序号（5.3.0 → 5.3.37），
+#     建 tag v5.3.37 发布 Release。每次编译都是新版本，App 在线升级能检查到。
 #   - 自己推 v* tag：发布那个 tag 的 Release。
 #   - pull_request 只编译不发布。
 # 发布 Release 必须配正式签名（否则 App 在线升级会因签名不一致拒绝安装），在 Settings → Secrets and variables → Actions 里设置：

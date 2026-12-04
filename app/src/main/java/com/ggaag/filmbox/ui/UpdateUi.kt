@@ -80,31 +80,49 @@ fun UpdateDialog(info: Updater.Info, onClose: () -> Unit) {
         })
 }
 
-/** 设置页：更新地址 + 自动检查 + 手动检查 */
+/** 一点就检查（5.2.0）：「我的」页和设置页共用；有新版本直接弹更新窗，没有就提示已是最新 */
+class UpdateChecker(private val ctx: android.content.Context, private val scope: kotlinx.coroutines.CoroutineScope) {
+    var checking by mutableStateOf(false); private set
+    var result by mutableStateOf<String?>(null); private set
+    fun check() {
+        if (checking) return
+        checking = true; result = null
+        scope.launch {
+            Updater.check(Store.updateUrl).onSuccess { i ->
+                Store.updateLastCheck = System.currentTimeMillis()
+                if (i == null) { result = "已是最新"; Toast.makeText(ctx, "已经是最新版本 ${BuildConfig.VERSION_NAME}", Toast.LENGTH_SHORT).show() }
+                else { result = "新版本 ${i.name}"; UpdateState.info = i }
+            }.onFailure { result = "检查失败"; Toast.makeText(ctx, "检查失败：${it.message}", Toast.LENGTH_LONG).show() }
+            checking = false
+        }
+    }
+}
+@Composable fun rememberUpdateChecker(): UpdateChecker {
+    val ctx = LocalContext.current; val scope = rememberCoroutineScope()
+    return remember { UpdateChecker(ctx, scope) }
+}
+
+/** 设置页：检查更新（一点就查）+ 更新地址 + 自动检查 */
 @Composable
-fun UpdateSettings() {
+fun UpdateSettings(extra: @Composable () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf(Store.updateUrl) }
     var auto by remember { mutableStateOf(Store.updateAuto) }
     var checking by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
-    Text("检查更新", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+    Text("关于与更新", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
     Column(Modifier.padding(horizontal = 16.dp)) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Card)) {
-            MineRow(androidx.compose.material.icons.Icons.Default.SystemUpdate, if (checking) "正在检查…" else "检查新版本", "当前 ${BuildConfig.VERSION_NAME}") {
-                if (checking) return@MineRow
-                if (url.isBlank()) { edit = true; return@MineRow }
-                checking = true
-                scope.launch {
-                    Updater.check(url).onSuccess { i -> if (i == null) Toast.makeText(ctx, "已经是最新版本", Toast.LENGTH_SHORT).show() else UpdateState.info = i }
-                        .onFailure { Toast.makeText(ctx, "检查失败：${it.message}", Toast.LENGTH_LONG).show() }
-                    checking = false
-                }
+            val up = rememberUpdateChecker()
+            MineRow(androidx.compose.material.icons.Icons.Default.SystemUpdate, if (up.checking) "正在检查…" else "检查更新", "当前 ${BuildConfig.VERSION_NAME}" + (up.result?.let { " · $it" } ?: ""),
+                trailing = { if (up.checking) CircularProgressIndicator(Modifier.size(18.dp), color = C.Accent, strokeWidth = 2.dp) }) {
+                if (url.isBlank()) edit = true else up.check()
             }
-            MineRow(androidx.compose.material.icons.Icons.Default.Link, "更新地址", url.ifBlank { "未设置（GitHub 仓库或 version.json）" }) { edit = true }
-            MineRow(androidx.compose.material.icons.Icons.Default.Autorenew, "启动时自动检查", "每 6 小时最多检查一次",
-                trailing = { Switch(auto, { auto = it; Store.updateAuto = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { auto = !auto; Store.updateAuto = auto }
+            // 更新地址和自动检查合成一行：开关管自动检查，点这一行改地址
+            MineRow(androidx.compose.material.icons.Icons.Default.Autorenew, "启动时自动检查", "更新地址：" + url.ifBlank { "未设置" } + "（点这里修改）",
+                trailing = { Switch(auto, { auto = it; Store.updateAuto = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { edit = true }
+            extra()
         }
     }
     if (edit) {

@@ -25,7 +25,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
-import com.ggaag.filmbox.data.Kids
 import com.ggaag.filmbox.data.RemoteServer
 import com.ggaag.filmbox.data.Stats
 import java.time.format.TextStyle
@@ -131,49 +130,3 @@ fun qrBitmap(text: String, size: Int): ImageBitmap? = runCatching {
     android.graphics.Bitmap.createBitmap(px, size, size, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
 }.getOrNull()
 
-// ======================= 儿童模式（5.0.0） =======================
-@Composable
-fun KidsScreen(nav: NavHostController) {
-    val ctx = LocalContext.current
-    val on by Kids.on.collectAsState()
-    var pin by remember { mutableStateOf("") }
-    var pin2 by remember { mutableStateOf("") }
-    var limit by remember { mutableIntStateOf(Kids.dailyLimitMin) }
-    val first = !Kids.hasPin()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        TopBar("儿童模式", onBack = { nav.popBackStack() })
-        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(16.dp)) {
-            Text(if (on) "儿童模式进行中" else "开启后：", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text("• 首页和搜索只显示动画、少儿、亲子类内容\n• 直播只有少儿频道\n• 「我的」页里设置、片源、私密空间都隐藏\n• 到了每天时长自动暂停，家长输密码可以再看 30 分钟",
-                color = C.Sub, fontSize = 13.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 6.dp))
-            if (on) Text("今天已看 ${Kids.usedMin()} 分钟" + if (Kids.dailyLimitMin > 0) " / ${Kids.dailyLimitMin} 分钟" else "", color = C.Accent, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-        }
-        if (!on) {
-            Text("每天最多看", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
-            val opts = listOf(30, 60, 90, 120, 0)
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                opts.forEach { m -> Chip(if (m == 0) "不限" else "$m 分钟", limit == m) { limit = m } }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            OutlinedTextField(pin, { if (it.length <= 4 && it.all(Char::isDigit)) pin = it }, label = { Text(if (first && !on) "设置 4 位家长密码" else "家长密码") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
-            if (first && !on) {
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(pin2, { if (it.length <= 4 && it.all(Char::isDigit)) pin2 = it }, label = { Text("再输一次") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation(), colors = pwdFieldColors(), modifier = Modifier.fillMaxWidth())
-            }
-            Spacer(Modifier.height(16.dp))
-            GradientButton(if (on) "退出儿童模式" else "开启儿童模式", Modifier.fillMaxWidth()) {
-                when {
-                    pin.length != 4 -> Toast.makeText(ctx, "密码要 4 位数字", Toast.LENGTH_SHORT).show()
-                    on -> if (Kids.disable(pin)) { Toast.makeText(ctx, "已退出儿童模式", Toast.LENGTH_SHORT).show(); nav.popBackStack() } else Toast.makeText(ctx, "密码不对", Toast.LENGTH_SHORT).show()
-                    first && pin != pin2 -> Toast.makeText(ctx, "两次密码不一样", Toast.LENGTH_SHORT).show()
-                    !first && !Kids.checkPin(pin) -> Toast.makeText(ctx, "密码不对", Toast.LENGTH_SHORT).show()
-                    else -> { Kids.dailyLimitMin = limit; Kids.enable(pin); Toast.makeText(ctx, "已开启儿童模式", Toast.LENGTH_SHORT).show(); nav.popBackStack() }
-                }
-            }
-        }
-    }
-}

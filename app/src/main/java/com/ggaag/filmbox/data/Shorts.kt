@@ -72,8 +72,6 @@ object Shorts {
     private val _custom = MutableStateFlow<List<Channel>>(emptyList())
     val custom: StateFlow<List<Channel>> = _custom
     val CHANNELS get() = BUILTIN.take(2) + _custom.value + BUILTIN.drop(2)
-    /** 儿童模式只留这几个 */
-    val KIDS_CHANNELS = setOf("r1", "r217")
 
     private fun http(url: String, cookie: Boolean = false): JSONObject {
         val b = Request.Builder().url(url).header("User-Agent", UA).header("Referer", REFERER)

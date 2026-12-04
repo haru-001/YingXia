@@ -60,8 +60,8 @@ data class VrConfig(
                     }
                     Projection.FISHEYE
                 }
-                has(n, "${SEP}(360|360x180|360°|vr360|mono360|equirect)$END") -> Projection.SPHERE360
-                has(n, "${SEP}(180|180x180|180°|vr180)$END") -> Projection.SPHERE180
+                has(n, "${SEP}(180|180x180|180°|vr180|180度)$END|半球|180度") -> Projection.SPHERE180
+                has(n, "${SEP}(360|360x180|360°|vr360|mono360|equirect|360度)$END|全景|360度") -> Projection.SPHERE360
                 else -> Projection.FLAT
             }
             var swap = false
@@ -73,6 +73,35 @@ data class VrConfig(
                 else -> StereoLayout.MONO
             }
             return VrConfig(proj, st, false, true, swap, fov)
+        }
+
+        /** 名字里有 VR 线索但说不清是哪种（「VR」「全景」「3D」之类） */
+        fun hasVrHint(name: String) = Regex("${SEP}(vr|3d|360|180)$END|全景|沉浸", RegexOption.IGNORE_CASE).containsMatchIn(name.lowercase())
+
+        /**
+         * 按分辨率猜（5.2.0）：VR 片源几乎都是 2:1（360° 单画面 / 180° 左右 3D）或 1:1（360° 上下 3D / 180° 左右 3D 每眼 1:1）。
+         * 返回按可能性排好的候选；不像 VR 返回空。宽至少 2560 才算（普通视频不会这么宽又这么方）。
+         */
+        fun bySize(w: Int, h: Int, name: String = ""): List<VrConfig> {
+            if (w < 2560 || h <= 0) return emptyList()
+            val r = w.toFloat() / h
+            val n = name.lowercase()
+            val three = Regex("${SEP}(3d|sbs|lr)$END|左右").containsMatchIn(n)
+            val s360 = VrConfig(Projection.SPHERE360, StereoLayout.MONO)
+            val s360tb = VrConfig(Projection.SPHERE360, StereoLayout.TB)
+            val s180 = VrConfig(Projection.SPHERE180, StereoLayout.SBS)
+            return when {
+                kotlin.math.abs(r - 2f) < 0.03f -> if (three) listOf(s180, s360) else listOf(s360, s180)
+                kotlin.math.abs(r - 1f) < 0.03f -> if (three) listOf(s180, s360tb) else listOf(s360tb, s180)
+                else -> emptyList()
+            }
+        }
+        fun shortLabel(c: VrConfig) = when {
+            c.projection == Projection.SPHERE360 && c.stereo == StereoLayout.TB -> "360° 上下3D"
+            c.projection == Projection.SPHERE360 && c.stereo == StereoLayout.SBS -> "360° 左右3D"
+            c.projection == Projection.SPHERE360 -> "360° 全景"
+            c.projection == Projection.SPHERE180 -> "180° 3D"
+            else -> c.projection.label + if (c.stereo != StereoLayout.MONO) " " + c.stereo.label else ""
         }
     }
 }

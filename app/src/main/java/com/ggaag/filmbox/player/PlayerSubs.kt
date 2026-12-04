@@ -175,30 +175,3 @@ internal object Thumbs {
     fun release() = synchronized(this) { runCatching { mmr?.release() }; mmr = null; src = ""; cache.clear() }
 }
 
-/** 儿童模式到时间：整屏挡住，输家长密码可以再看 30 分钟 */
-@Composable internal fun PlayerActivity.KidsLockOverlay() {
-    var pin by remember { mutableStateOf("") }
-    var wrong by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(Color(0xF20B0C10)).clickable(enabled = false) {}, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text("⏰", fontSize = 48.sp)
-        Spacer(Modifier.height(10.dp))
-        Text("今天的观看时间用完啦", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("休息一下眼睛，明天再看吧", color = C.Sub, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
-        Spacer(Modifier.height(22.dp))
-        Text("家长输入密码可再看 30 分钟", color = C.Dim, fontSize = 12.sp)
-        Spacer(Modifier.height(8.dp))
-        BasicTextField(pin, { if (it.length <= 4 && it.all(Char::isDigit)) { pin = it; wrong = false } }, singleLine = true,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
-            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-            textStyle = TextStyle(color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center), cursorBrush = SolidColor(C.Accent),
-            modifier = Modifier.width(160.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x22FFFFFF)).padding(vertical = 10.dp))
-        if (wrong) Text("密码不对", color = Color(0xFFFF5A5F), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PillButton("继续看 30 分钟") {
-                if (com.ggaag.filmbox.data.Kids.checkPin(pin)) { com.ggaag.filmbox.data.Kids.extraUntil = System.currentTimeMillis() + 30 * 60_000; kidsLock.value = false; engine?.play() } else wrong = true
-            }
-            PillButton("退出播放") { finish() }
-        }
-    }
-}

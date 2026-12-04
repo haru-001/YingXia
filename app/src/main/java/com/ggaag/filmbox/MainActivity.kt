@@ -74,7 +74,7 @@ object Routes {
     const val HOME = "home"; const val LIVE = "live"; const val SEARCH = "search"; const val DL = "downloads"; const val LOCAL = "local"; const val MINE = "mine"
     const val DETAIL = "detail/{site}/{id}"; const val SOURCES = "sources"; const val HISTORY = "history"; const val FAVS = "favs"; const val SETTINGS = "settings"; const val HUB = "hub"
     const val SHORTS = "shorts"
-    const val STATS = "stats"; const val REMOTE = "remote"; const val KIDS = "kids"
+    const val STATS = "stats"; const val REMOTE = "remote"
     fun detail(site: String, id: String) = "detail/${Uri.encode(site)}/${Uri.encode(id)}"
     fun search(q: String = "") = if (q.isEmpty()) SEARCH else "$SEARCH?q=${Uri.encode(q)}"
 }
@@ -151,7 +151,6 @@ fun AppRoot() {
             composable(Routes.FAVS) { com.ggaag.filmbox.ui.WithAnim(this) { FavScreen(nav) } }
             composable(Routes.STATS) { StatsScreen(nav) }
             composable(Routes.REMOTE) { RemoteScreen(nav) }
-            composable(Routes.KIDS) { KidsScreen(nav) }
             composable(Routes.SETTINGS) { SettingsScreen(nav) }
             composable(Routes.HUB) { SourceHubScreen(nav) }
         }

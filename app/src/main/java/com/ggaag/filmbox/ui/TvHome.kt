@@ -133,7 +133,7 @@ fun TvHome(nav: NavHostController, vm: HomeVm) {
         }
 
         // ---------- 分类 + 片源
-        val catList = listOf<Category?>(null) + vm.cats.filter { com.ggaag.filmbox.data.Kids.allowCategory(it.name) }
+        val catList = listOf<Category?>(null) + vm.cats
         LazyRow(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             item { TvPill(Store.source(current)?.name ?: "片源", Icons.Default.Dns, false) { showSites = true } }
             items(catList) { c -> TvPill(c?.name ?: "推荐", null, vm.cat == c?.id) { vm.selectCat(c?.id) } }

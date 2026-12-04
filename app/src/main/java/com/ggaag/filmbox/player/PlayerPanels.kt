@@ -198,7 +198,7 @@ private val PlayerActivity.self get() = this
             ChipRow(listOf("正常", "互换"), if (c.swapEyes) 1 else 0) { set(c.copy(swapEyes = it == 1)) }
         }
         SectionLabel("显示")
-        ChipRow(listOf("手机单屏", "VR眼镜分屏"), if (c.glasses) 1 else 0) { set(c.copy(glasses = it == 1)) }
+        ChipRow(listOf("手机单屏", "VR眼镜分屏"), if (c.glasses) 1 else 0) { Store.vrGlasses = it == 1; set(c.copy(glasses = it == 1)) }
         SectionLabel("陀螺仪（转动手机看四周）")
         ChipRow(listOf("开", "关"), if (c.gyro) 0 else 1) { set(c.copy(gyro = it == 0)) }
         if (c.glasses) {
@@ -225,7 +225,7 @@ private val PlayerActivity.self get() = this
         Spacer(Modifier.height(12.dp))
         PillButton("恢复普通播放") { set(VrConfig()) }
         Spacer(Modifier.height(12.dp))
-        Text("拖动画面转视角，双指缩放。文件名带 360 / 180 / LR / RL / SBS / TB / FISHEYE190 / MKX200 / RF52 / EAC 等会自动识别；视频自带全景信息也会自动识别。每个视频会记住你选的模式。",
+        Text("拖动画面转视角（松手有惯性），双击回正，双指缩放；遥控器方向键转视角。分辨率像 VR 时会弹出一键选择。文件名带 360 / 180 / LR / RL / SBS / TB / FISHEYE190 / MKX200 / RF52 / EAC 等会自动识别；视频自带全景信息也会自动识别。每个视频会记住你选的模式。",
             color = C.Sub, fontSize = 12.sp)
     }
 }

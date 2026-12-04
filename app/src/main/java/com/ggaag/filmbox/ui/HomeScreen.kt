@@ -1,6 +1,5 @@
 package com.ggaag.filmbox.ui
 
-import com.ggaag.filmbox.data.Kids
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -43,7 +42,6 @@ import kotlinx.coroutines.launch
 
 class HomeVm : ViewModel() {
     var siteKey by mutableStateOf("")
-    var kids = Kids.on.value
     var cats by mutableStateOf<List<Category>>(emptyList())
     var cat by mutableStateOf<String?>(null)
     val items = mutableStateListOf<Vod>()
@@ -65,10 +63,10 @@ class HomeVm : ViewModel() {
             // 先显示上次缓存的内容（冷启动秒开），再后台刷新
             if (cats.isEmpty()) cats = CmsApi.cachedCategories(s)
             val cached = CmsApi.cachedList(s, cat)
-            if (cached != null) { items.addAll(cached.list.filter(Kids::allow)); pageCount = cached.pageCount }
+            if (cached != null) { items.addAll(cached.list); pageCount = cached.pageCount }
             runCatching { CmsApi.categories(s) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { cats = it }
             val r = CmsApi.list(s, cat, 1)
-            if (r.error.isEmpty() || cached == null) { items.clear(); items.addAll(r.list.filter(Kids::allow)); pageCount = r.pageCount }
+            if (r.error.isEmpty() || cached == null) { items.clear(); items.addAll(r.list); pageCount = r.pageCount }
             error = if (items.isEmpty()) r.error.ifBlank { null } else null
             loading = false
         }
@@ -80,7 +78,7 @@ class HomeVm : ViewModel() {
         job = viewModelScope.launch {
             loading = true
             val r = CmsApi.list(s, cat, page + 1)
-            if (r.error.isEmpty()) { page++; items.addAll(r.list.filter { n -> Kids.allow(n) && items.none { it.id == n.id } }) }
+            if (r.error.isEmpty()) { page++; items.addAll(r.list.filter { n -> items.none { it.id == n.id } }) }
             loading = false
         }
     }
@@ -96,8 +94,6 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
     val history by Store.history.collectAsState()
     val favs by Store.favs.collectAsState()
     LaunchedEffect(sources, current) { vm.ensure() }
-    val kidsOn by Kids.on.collectAsState()
-    LaunchedEffect(kidsOn) { if (vm.kids != kidsOn) { vm.kids = kidsOn; vm.cat = null; vm.reload() } }
     var showSites by remember { mutableStateOf(false) }
     if (LocalIsTv.current && sources.isNotEmpty()) { TvHome(nav, vm); return }
 
@@ -107,11 +103,11 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
             // 隐藏入口：长按 Logo 进入私密空间
             Text("影匣", fontSize = 23.sp, fontWeight = FontWeight.Black, color = C.Accent,
-                modifier = Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { if (!Kids.on.value) com.ggaag.filmbox.vault.VaultActivity.open(ctx) }) }
+                modifier = Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { com.ggaag.filmbox.vault.VaultActivity.open(ctx) }) }
                     // 电视遥控器：焦点移到 Logo 上长按确认键（无高亮，保持隐蔽）
                     .focusable().onPreviewKeyEvent { e ->
                         val k = e.nativeKeyEvent
-                        if (k.action == android.view.KeyEvent.ACTION_DOWN && (k.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER || k.keyCode == android.view.KeyEvent.KEYCODE_ENTER) && k.repeatCount == 3 && !Kids.on.value) {
+                        if (k.action == android.view.KeyEvent.ACTION_DOWN && (k.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER || k.keyCode == android.view.KeyEvent.KEYCODE_ENTER) && k.repeatCount == 3) {
                             com.ggaag.filmbox.vault.VaultActivity.open(ctx); true
                         } else false
                     })
@@ -132,7 +128,7 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
         }
 
         // ---------- 分类
-        val catList = listOf<Category?>(null) + vm.cats.filter { Kids.allowCategory(it.name) }
+        val catList = listOf<Category?>(null) + vm.cats
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.fillMaxWidth().height(40.dp)) {
             items(catList) { c ->
                 val sel = vm.cat == c?.id
@@ -151,7 +147,7 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
         PullToRefreshBox(isRefreshing = vm.loading && vm.items.isEmpty(), onRefresh = { vm.reload() }, modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(108.dp), state = gridState, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
-                if (vm.cat == null && !Kids.on.value) {
+                if (vm.cat == null) {
                     // 5.0.0：顶部大图改成豆瓣正在热播（带评分），点「播放」直接多源搜索；豆瓣连不上就用片源的最新内容
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         HeroCarousel(vm.items.take(6), onHot = { h -> nav.navigate(Routes.search(cleanKw(h.title))) }) { v -> nav.navigate(Routes.detail(v.siteKey, v.id)) }

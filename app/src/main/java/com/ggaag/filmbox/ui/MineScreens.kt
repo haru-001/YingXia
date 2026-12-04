@@ -67,26 +67,21 @@ fun MineScreen(nav: NavHostController) {
             Stat("${sources.size}", "片源", Modifier.weight(1f)) { nav.navigate(Routes.SOURCES) }
         }
         Spacer(Modifier.height(16.dp))
-        val kids by com.ggaag.filmbox.data.Kids.on.collectAsState()
-        if (kids) {
-            // 儿童模式：只留退出入口
-            Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
-                MineRow(Icons.Default.ChildCare, "儿童模式进行中", "今天已看 ${com.ggaag.filmbox.data.Kids.usedMin()} 分钟；退出需要家长密码") { nav.navigate(Routes.KIDS) }
-            }
-            return@Column
-        }
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             // 观看记录 / 收藏 / 下载 / 片源管理 已经在上面的数字栏里，这里不重复
             MineRow(Icons.Default.Storefront, "源库", "订阅资源站或 TVBox 配置，测速后一键加入") { nav.navigate(Routes.HUB) }
             MineRow(Icons.Default.BarChart, "观看统计", "每周、每年看了多久，最爱看什么") { nav.navigate(Routes.STATS) }
             MineRow(Icons.Default.QrCode2, "手机扫码遥控", if (LocalIsTv.current) "手机扫一扫，打字搜索、推送视频、加片源" else "在电视上打开这一项，用手机扫码") { nav.navigate(Routes.REMOTE) }
-            MineRow(Icons.Default.ChildCare, "儿童模式", "只看动画少儿内容，可限每天时长") { nav.navigate(Routes.KIDS) }
-            MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间、主题、备份、更新") { nav.navigate(Routes.SETTINGS) }
+            MineRow(Icons.Default.Settings, "设置", "播放、下载、私密空间、外观、备份") { nav.navigate(Routes.SETTINGS) }
+            // 5.2.0：检查更新一点就查，不用再进设置
+            val up = rememberUpdateChecker()
+            MineRow(Icons.Default.SystemUpdate, if (up.checking) "正在检查更新…" else "检查更新", "当前 ${BuildConfig.VERSION_NAME}" + (up.result?.let { " · $it" } ?: ""),
+                trailing = { if (up.checking) CircularProgressIndicator(Modifier.size(18.dp), color = C.Accent, strokeWidth = 2.dp) }) { up.check() }
             ClearCacheRow()
             if (Store.vaultEntryVisible) { val ctx = LocalContext.current; MineRow(Icons.Default.Lock, "私密空间") { com.ggaag.filmbox.vault.VaultActivity.open(ctx) } }
         }
         Spacer(Modifier.height(20.dp))
-        Text("版本 ${BuildConfig.VERSION_NAME}${if (BuildConfig.TV) " 电视版" else ""} · by ${BuildConfig.AUTHOR} · 检查更新", color = C.Dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)).clickable { nav.navigate(Routes.SETTINGS) }.padding(8.dp))
+        Text("版本 ${BuildConfig.VERSION_NAME}${if (BuildConfig.TV) " 电视版" else ""} · by ${BuildConfig.AUTHOR}", color = C.Dim, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -362,13 +357,26 @@ fun SettingsScreen(nav: NavHostController) {
         Text("播放", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             MineRow(Icons.Default.SkipNext, "自动连播下一集", trailing = { Switch(autoNext, { autoNext = it; Store.autoNext = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { autoNext = !autoNext; Store.autoNext = autoNext }
+            // 5.2.0：内核和 VLC 硬解合成一行，点一下轮换：自动 → VLC 硬解 → VLC 软解
             var eng by remember { mutableIntStateOf(Store.defaultEngine) }
             var vhw by remember { mutableStateOf(Store.vlcHw) }
-            if (com.ggaag.filmbox.player.Vlc.available) MineRow(Icons.Default.Memory, "默认播放内核：${if (eng == 0) "自动" else "VLC"}", if (eng == 0) "Exo 优先，解不了的编码自动切 VLC，并记住该视频" else "所有视频都用 VLC（兼容最广）") { eng = 1 - eng; Store.defaultEngine = eng }
-            if (com.ggaag.filmbox.player.Vlc.available) MineRow(Icons.Default.Memory, "VLC 硬件加速", "黑屏、花屏、绿屏时关掉，改用纯软解", trailing = { Switch(vhw, { vhw = it; Store.vlcHw = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { vhw = !vhw; Store.vlcHw = vhw }
+            if (com.ggaag.filmbox.player.Vlc.available) {
+                val st = if (eng == 0) 0 else if (vhw) 1 else 2
+                val names = listOf("自动", "VLC 硬解", "VLC 软解")
+                val subs = listOf("Exo 优先，解不了的编码自动切 VLC，并记住该视频", "所有视频都用 VLC（兼容最广）", "VLC 纯软解：黑屏、花屏、绿屏时用")
+                MineRow(Icons.Default.Memory, "播放内核：${names[st]}", subs[st] + "（点击切换）") {
+                    val n = (st + 1) % 3
+                    eng = if (n == 0) 0 else 1; vhw = n != 2; Store.defaultEngine = eng; Store.vlcHw = vhw
+                }
+            }
             // 5.0.0
+            val caps = listOf(0, 200, 500, 1000, 2000)
+            var cap by remember { mutableIntStateOf(Store.mediaCacheMb) }
+            MineRow(Icons.Default.Storage, "播放缓存：${if (cap == 0) "关闭" else if (cap >= 1000) "${cap / 1000} GB" else "$cap MB"}", "往回拖、重看同一集秒开；满了自动删最旧的。重启 App 生效（点击切换）") {
+                cap = caps[(caps.indexOf(cap).coerceAtLeast(0) + 1) % caps.size]; Store.mediaCacheMb = cap
+            }
             var seg by remember { mutableStateOf(Store.segPrefetch) }
-            MineRow(Icons.Default.Speed, "分片并行预取", "m3u8 播放时后台同时下载后面几个分片，慢线路少卡顿（需要开着播放缓存）",
+            if (cap > 0) MineRow(Icons.Default.Speed, "分片并行预取", "m3u8 播放时后台同时下载后面几个分片，慢线路少卡顿",
                 trailing = { Switch(seg, { seg = it; Store.segPrefetch = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { seg = !seg; Store.segPrefetch = seg }
             var stall by remember { mutableStateOf(Store.autoSwitchOnStall) }
             MineRow(Icons.Default.SwapHoriz, "卡住自动换源", "缓冲超过 8 秒，自动到其它片源找同一集，从当前位置接着播",
@@ -376,12 +384,9 @@ fun SettingsScreen(nav: NavHostController) {
             var tun by remember { mutableStateOf(Store.tunneling) }
             MineRow(Icons.Default.Tv, "隧道播放（电视盒子）", "解码直接送屏幕，4K 更流畅、音画更同步；不支持的盒子自动不用。出现黑屏就关掉",
                 trailing = { Switch(tun, { tun = it; Store.tunneling = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { tun = !tun; Store.tunneling = tun }
-        }
-        Text("字幕", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
-        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             var tk by remember { mutableStateOf(Store.assrtToken) }
             var edit by remember { mutableStateOf(false) }
-            MineRow(Icons.Default.Subtitles, "射手网 token：${if (tk.isBlank()) "未填" else "已填"}", "在线搜字幕用。到 assrt.net 免费注册，个人页面里复制 token") { edit = true }
+            MineRow(Icons.Default.Subtitles, "在线字幕（射手网 token）：${if (tk.isBlank()) "未填" else "已填"}", "到 assrt.net 免费注册，个人页面里复制 token") { edit = true }
             if (edit) {
                 var t by remember { mutableStateOf(tk) }
                 AlertDialog(onDismissRequest = { edit = false }, containerColor = C.Surface, title = { Text("射手网 token", color = C.Text) },
@@ -391,13 +396,13 @@ fun SettingsScreen(nav: NavHostController) {
             }
         }
         Text("下载", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
-        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(16.dp)) {
-            Text("M3U8 同时下载分片数：$threads", color = C.Text, fontSize = 15.sp)
-            Slider(threads.toFloat(), { threads = it.toInt(); Store.downloadThreads = threads }, valueRange = 1f..16f, steps = 14, colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent))
-            Text("保存位置：${Downloads.dir.path}", color = C.Sub, fontSize = 11.sp)
-        }
-        Spacer(Modifier.height(8.dp))
+        // 5.2.0：分片数和下载开关放进同一张卡片
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
+                Text("M3U8 同时下载分片数：$threads", color = C.Text, fontSize = 15.sp)
+                Slider(threads.toFloat(), { threads = it.toInt(); Store.downloadThreads = threads }, valueRange = 1f..16f, steps = 14, colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent))
+                Text("保存位置：${Downloads.dir.path}", color = C.Sub, fontSize = 11.sp)
+            }
             var wifi by remember { mutableStateOf(Store.dlWifiOnly) }
             var mp4 by remember { mutableStateOf(Store.hlsToMp4) }
             var toVault by remember { mutableStateOf(Store.dlToVault) }
@@ -415,36 +420,23 @@ fun SettingsScreen(nav: NavHostController) {
             MineRow(Icons.Default.Block, "去广告规则：内置 ${com.ggaag.filmbox.player.AdRules.parse(com.ggaag.filmbox.player.AdRules.BUILTIN).size} 条 + 导入 $ruleN 条", if (ruleN > 0) "导入的来自 TVBox 配置，点击清空导入的规则" else "另有通用识别，对所有片源生效") {
                 if (ruleN > 0) { Store.adRulesJson = ""; ruleN = 0 }
             }
-            var crashN by remember { mutableIntStateOf(com.ggaag.filmbox.data.CrashLog.list().size) }
-            if (crashN > 0) MineRow(Icons.Default.BugReport, "崩溃日志（$crashN 份）", "点击分享最近一份给作者；只存在本机，不会自动上传",
-                trailing = { TextButton(onClick = { com.ggaag.filmbox.data.CrashLog.clear(); crashN = 0 }) { Text("清空", color = C.Sub) } }) {
-                com.ggaag.filmbox.data.CrashLog.latestText()?.let { t ->
-                    ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t), "分享崩溃日志"))
-                }
-            }
             var strict by remember { mutableStateOf(Store.strictTls) }
             MineRow(Icons.Default.Security, "严格校验 HTTPS 证书", "片源、播放、下载、封面也校验证书，更安全，但证书不规范的片源会连不上（封面重启后生效）",
                 trailing = { Switch(strict, { strict = it; Store.strictTls = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { strict = !strict; Store.strictTls = strict }
-        }
-        Text("存储", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
-        Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
-            ClearCacheRow()
-            val caps = listOf(0, 200, 500, 1000, 2000)
-            var cap by remember { mutableIntStateOf(Store.mediaCacheMb) }
-            MineRow(Icons.Default.Storage, "播放缓存上限：${if (cap == 0) "关闭" else if (cap >= 1000) "${cap / 1000} GB" else "$cap MB"}", "看过的片段存在本机，往回拖、重看同一集秒开；满了自动删最旧的。重启 App 生效") {
-                cap = caps[(caps.indexOf(cap).coerceAtLeast(0) + 1) % caps.size]; Store.mediaCacheMb = cap
-            }
         }
         Text("私密空间", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             var visible by remember { mutableStateOf(Store.vaultEntryVisible) }
             MineRow(Icons.Default.Visibility, "在「我的」页显示入口", "关闭时只能长按首页「影匣」Logo 进入", trailing = { Switch(visible, { visible = it; Store.vaultEntryVisible = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { visible = !visible; Store.vaultEntryVisible = visible }
-            MineRow(Icons.Default.Lock, "离开 App 自动上锁", trailing = { Switch(autoLock, { autoLock = it; Store.vaultAutoLock = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { autoLock = !autoLock; Store.vaultAutoLock = autoLock }
-            if (autoLock) {
+            // 5.2.0：自动上锁和上锁时机合成一行，点击轮换：立即 → 30 秒 → 1 分钟 → 5 分钟 → 不自动锁
+            run {
                 val delays = listOf(0, 30, 60, 300)
                 var dl by remember { mutableIntStateOf(Store.vaultLockDelay) }
-                MineRow(Icons.Default.Timer, "上锁时机：${if (dl == 0) "立即" else if (dl < 60) "${dl} 秒后" else "${dl / 60} 分钟后"}", "切出去回个消息再回来不用重新输密码") {
-                    dl = delays[(delays.indexOf(dl) + 1) % delays.size]; Store.vaultLockDelay = dl
+                val label = if (!autoLock) "不自动上锁" else if (dl == 0) "立即" else if (dl < 60) "${dl} 秒后" else "${dl / 60} 分钟后"
+                MineRow(Icons.Default.Timer, "离开 App 上锁：$label", "切出去回个消息再回来不用重新输密码（点击切换）") {
+                    val i = if (!autoLock) -1 else delays.indexOf(dl).coerceAtLeast(0)
+                    if (i == delays.size - 1) { autoLock = false; Store.vaultAutoLock = false }
+                    else { val n = delays[i + 1]; dl = n; Store.vaultLockDelay = n; autoLock = true; Store.vaultAutoLock = true }
                 }
             }
             if (Vault.isSetUp()) MineRow(Icons.Default.Key, "修改私密空间密码", "秒级完成，不用重新加密视频") { changePwd = true }
@@ -454,7 +446,7 @@ fun SettingsScreen(nav: NavHostController) {
                 disguise = !disguise; com.ggaag.filmbox.Disguise.set(ctx, disguise)
             }
         }
-        Text("界面", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+        Text("外观", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             ThemePicker()
             var mode by remember { mutableIntStateOf(Store.uiMode) }
@@ -467,12 +459,9 @@ fun SettingsScreen(nav: NavHostController) {
         Text("追更", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             var follow by remember { mutableStateOf(Store.followCheck) }
-            val last = Store.followLastCheck
-            MineRow(Icons.Default.NotificationsActive, "收藏有更新时提醒", if (last > 0) "上次检查：${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(last))}" else "每天联网时检查收藏的剧有没有新集",
-                trailing = { Switch(follow, { follow = it; Store.followCheck = it; FollowWorker.schedule(ctx) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { follow = !follow; Store.followCheck = follow; FollowWorker.schedule(ctx) }
             var checking by remember { mutableStateOf(false) }
-            MineRow(Icons.Default.Refresh, if (checking) "检查中…" else "现在检查一次") {
-                if (checking) return@MineRow
+            fun checkNow() {
+                if (checking) return
                 scope.launch {
                     checking = true
                     val ups = runCatching { FollowWorker.check() }.getOrDefault(emptyList())
@@ -480,9 +469,15 @@ fun SettingsScreen(nav: NavHostController) {
                     Toast.makeText(ctx, if (ups.isEmpty()) "收藏的剧暂时都没有新集" else "${ups.size} 部有更新：${ups.joinToString("、") { it.name }}", Toast.LENGTH_LONG).show()
                 }
             }
+            val last = Store.followLastCheck
+            MineRow(Icons.Default.NotificationsActive, "收藏有更新时提醒", if (last > 0) "上次检查：${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(last))}" else "每天联网时检查收藏的剧有没有新集",
+                trailing = { Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { checkNow() }) { Text(if (checking) "检查中…" else "查一次", color = C.Accent, fontSize = 13.sp) }
+                    Switch(follow, { follow = it; Store.followCheck = it; FollowWorker.schedule(ctx) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+                } }) { follow = !follow; Store.followCheck = follow; FollowWorker.schedule(ctx) }
         }
         BackupSettings()
-        UpdateSettings()
+        UpdateSettings { CrashRow() }
         Spacer(Modifier.height(30.dp))
     }
     if (changePwd) {
@@ -604,4 +599,16 @@ private fun ThemePicker() {
             }
         }
     }
+}
+
+/** 崩溃日志（5.2.0 移到「关于与更新」里，没有日志时不显示） */
+@Composable private fun CrashRow() {
+    val ctx = LocalContext.current
+            var crashN by remember { mutableIntStateOf(com.ggaag.filmbox.data.CrashLog.list().size) }
+            if (crashN > 0) MineRow(Icons.Default.BugReport, "崩溃日志（$crashN 份）", "点击分享最近一份给作者；只存在本机，不会自动上传",
+                trailing = { TextButton(onClick = { com.ggaag.filmbox.data.CrashLog.clear(); crashN = 0 }) { Text("清空", color = C.Sub) } }) {
+                com.ggaag.filmbox.data.CrashLog.latestText()?.let { t ->
+                    ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t), "分享崩溃日志"))
+                }
+            }
 }

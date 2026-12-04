@@ -21,7 +21,7 @@ class App : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         com.ggaag.filmbox.data.CrashLog.install(this)
-        Store.init(this); com.ggaag.filmbox.data.Kids.init(); com.ggaag.filmbox.data.Shorts.initFavs(); com.ggaag.filmbox.data.Shorts.initSources(); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this); com.ggaag.filmbox.data.DouyuSign.init(this)
+        Store.init(this); com.ggaag.filmbox.data.Shorts.initFavs(); com.ggaag.filmbox.data.Shorts.initSources(); Vault.init(this); Downloads.init(this); com.ggaag.filmbox.data.Live.init(this); com.ggaag.filmbox.data.DouyuSign.init(this)
         com.ggaag.filmbox.data.Epg.init(this); com.ggaag.filmbox.data.LivePlatform.init()
         com.ggaag.filmbox.data.CmsApi.diskDir = java.io.File(cacheDir, "cms")
         com.ggaag.filmbox.data.SourceHealth.init(this)

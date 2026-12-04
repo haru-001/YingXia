@@ -69,7 +69,7 @@ class SearchVm : ViewModel() {
             CmsApi.searchAll(k).collect { r ->
                 siteStats.add(r)
                 // 按匹配度插入：同名排前面
-                r.list.filter(com.ggaag.filmbox.data.Kids::allow).forEach { v -> results.add(v) }
+                r.list.forEach { v -> results.add(v) }
                 val sorted = results.sortedByDescending { CmsApi.matchScore(k, it.name) }
                 results.clear(); results.addAll(sorted)
                 if (busy && SearchCache.settled(k, siteStats.size, total, results)) busy = false

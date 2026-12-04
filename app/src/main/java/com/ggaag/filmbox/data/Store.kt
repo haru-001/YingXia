@@ -353,6 +353,10 @@ object Store {
     var vrIpd: Float
         get() = sp.getFloat("vr_ipd", 0f)
         set(v) { sp.edit().putFloat("vr_ipd", v).apply() }
+    /** 上次选的显示方式（手机单屏 / VR 眼镜），新的 VR 视频沿用 */
+    var vrGlasses: Boolean
+        get() = sp.getBoolean("vr_glasses", false)
+        set(v) { sp.edit().putBoolean("vr_glasses", v).apply() }
     var vrScreen: Float
         get() = sp.getFloat("vr_screen", 70f)
         set(v) { sp.edit().putFloat("vr_screen", v).apply() }

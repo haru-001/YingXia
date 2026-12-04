@@ -163,8 +163,6 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     internal var audioAppliedFor = -1
     internal var preloadedFor = -1
     internal var stallSince = 0L
-    /** 儿童模式：今天的时间用完了 */
-    internal val kidsLock = mutableStateOf(false)
     internal var everPlayed = false
     internal val pickSub = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) lifecycleScope.launch {
@@ -307,12 +305,10 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 if (castDevice.value == null) engine?.let { e -> pos.longValue = e.position; dur.longValue = e.duration; buf.longValue = e.buffered }
                 checkOutro()
                 maybePreloadNext(); checkStall()
-                // 观看统计 / 儿童模式计时
+                // 观看统计
                 if (playing.value && castDevice.value == null) {
                     Stats.tick(500, if (PlayQueue.isLive) "直播" else PlayQueue.vod?.typeName.orEmpty().ifBlank { if (PlayQueue.isLocal) "本地视频" else "" },
                         if (PlayQueue.isLive) currentItem()?.title.orEmpty() else PlayQueue.vod?.name ?: currentItem()?.title.orEmpty())
-                    com.ggaag.filmbox.data.Kids.tick(500)
-                    if (com.ggaag.filmbox.data.Kids.overLimit()) { engine?.pause(); kidsLock.value = true }
                 }
                 if (sleepAt.longValue > 0 && System.currentTimeMillis() >= sleepAt.longValue) {
                     sleepAt.longValue = 0; sleepNow("⏰ 定时关闭：已暂停播放")
@@ -409,6 +405,14 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     internal fun setBrightness(b: Float) { window.attributes = window.attributes.apply { screenBrightness = b }; Store.playerBrightness = b }
 
     internal var vrSaved = false
+    /** 分辨率像 VR 时给的一键候选（5.2.0） */
+    internal val vrSuggest = mutableStateOf<List<VrConfig>>(emptyList())
+    internal var vrName = ""
+    internal fun applyVr(n: VrConfig, save: Boolean) {
+        val c = n.copy(glasses = n.glasses || (n.isVr && Store.vrGlasses))
+        vr.value = c; renderer?.config = c; needRecenter = true; updateSensor(); glView?.requestRender()
+        if (save) saveVr(c)
+    }
     internal fun vrKey(item: PlayQueue.Item): String = PlayQueue.vod?.let { "v|${it.siteKey}|${it.id}|${PlayQueue.line}" } ?: "v|${item.url}"
     internal fun saveVr(n: VrConfig) {
         val item = currentItem() ?: return
@@ -443,7 +447,9 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 else Store.vrMode(vrKey(item))
             vrSaved = saved != null
             val guessName = if (PlayQueue.isLocal) item.localName.ifBlank { item.title } else "${PlayQueue.vod?.name ?: ""} ${item.title}"
-            vr.value = VrConfig.decode(saved) ?: VrConfig.guess(guessName)
+            vrName = guessName; vrSuggest.value = emptyList()
+            val g = VrConfig.decode(saved) ?: VrConfig.guess(guessName).let { if (it.isVr) it.copy(glasses = Store.vrGlasses) else it }
+            vr.value = g
             renderer?.config = vr.value; needRecenter = true; updateSensor()
         }
         loadJob?.cancel()
@@ -777,9 +783,16 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         val first = videoW.intValue != w || videoH.intValue != h
         videoW.intValue = w; videoH.intValue = h; renderer?.videoW = w; renderer?.videoH = h; glView?.requestRender()
         if (Store.rotateMode == 0) applyOrientation()
-        // 没有任何线索但分辨率很像 VR（2:1 或 1:1 的 4K+）→ 提示一下
-        if (first && !vrSaved && !vr.value.isVr && w >= 3840 && (w == h * 2 || w == h))
-            Toast.makeText(this, "这个视频分辨率像 VR 片源，可在右上角「VR」里选择模式", Toast.LENGTH_LONG).show()
+        // 分辨率像 VR（2:1 / 1:1 且很宽）：名字里有 VR 线索就直接用最可能的，否则弹一排一键选择
+        if (first && !vrSaved && !vr.value.isVr) {
+            val cands = VrConfig.bySize(w, h, vrName)
+            if (cands.isNotEmpty()) {
+                if (VrConfig.hasVrHint(vrName)) {
+                    applyVr(cands[0], save = false)
+                    Toast.makeText(this, "已按分辨率识别为 ${VrConfig.shortLabel(cands[0])}，不对可在右上角「VR」里改", Toast.LENGTH_LONG).show()
+                } else vrSuggest.value = cands
+            }
+        }
     }
     override fun onError(msg: String, fallback: Boolean) = runOnUiThread {
         val spec = currentSpec
@@ -814,7 +827,8 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             projection = if (spherical && c.projection == Projection.FLAT) Projection.SPHERE360 else c.projection,
             stereo = if (c.stereo == StereoLayout.MONO && st != null) st else c.stereo)
         if (n != c) {
-            vr.value = n; renderer?.config = n; updateSensor()
+            vrSuggest.value = emptyList()
+            vr.value = n.copy(glasses = n.glasses || Store.vrGlasses); renderer?.config = vr.value; updateSensor()
             Toast.makeText(this, "已按视频信息识别为 ${n.projection.label} · ${n.stereo.label}", Toast.LENGTH_SHORT).show()
         }
     }
@@ -1032,6 +1046,16 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     }
                 }
             }
+            // VR 全景：遥控器方向键转视角（按住连续转），确定键照常暂停
+            if (idle && vr.value.immersive && !PlayQueue.isLive) renderer?.let { rd ->
+                val step = if (event.repeatCount > 0) 6f else 15f
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { rd.yaw += step; glView?.requestRender(); return true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { rd.yaw -= step; glView?.requestRender(); return true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { if (rd.useSensor) showControlsS.value = true else { rd.pitch = (rd.pitch + step).coerceIn(-85f, 85f); glView?.requestRender() }; return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { if (rd.useSensor) showControlsS.value = true else { rd.pitch = (rd.pitch - step).coerceIn(-85f, 85f); glView?.requestRender() }; return true }
+                }
+            }
             if (lockedS.value && panelS.value.isEmpty()) {
                 // 锁屏时：任意方向键只显示解锁按钮
                 if (code != KeyEvent.KEYCODE_BACK) { showControlsS.value = true; return super.dispatchKeyEvent(event) }
@@ -1118,10 +1142,31 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                             override fun onScale(d: ScaleGestureDetector): Boolean { rd.fov = (rd.fov / d.scaleFactor).coerceIn(30f, 110f); requestRender(); return true }
                         })
                         var lx = 0f; var ly = 0f; var moved = false
+                        // 双击回正；单击显示/隐藏控制栏（等确认不是双击）
+                        val taps = android.view.GestureDetector(c, object : android.view.GestureDetector.SimpleOnGestureListener() {
+                            override fun onSingleTapConfirmed(e: MotionEvent): Boolean { showControls = !showControls; return true }
+                            override fun onDoubleTap(e: MotionEvent): Boolean { recenter(); flash("已回正视角", 700); return true }
+                        })
+                        // 松手后的惯性
+                        var vel: android.view.VelocityTracker? = null
+                        var flingVx = 0f; var flingVy = 0f
+                        val fling = object : Runnable {
+                            override fun run() {
+                                if (abs(flingVx) < 0.02f && abs(flingVy) < 0.02f) return
+                                val k = 0.12f * rd.fov / 80f
+                                rd.yaw -= flingVx * k * 16f
+                                if (!rd.useSensor) rd.pitch = (rd.pitch - flingVy * k * 16f).coerceIn(-85f, 85f)
+                                flingVx *= 0.92f; flingVy *= 0.92f
+                                requestRender(); postOnAnimation(this)
+                            }
+                        }
                         // 屏幕最左/最右 12% 的竖向滑动：调亮度/音量（中间区域拖动转视角）
                         var edge = 0; var downY = 0f; var startB = 0.5f; var startV = 0
                         setOnTouchListener { _, ev ->
                             scale.onTouchEvent(ev)
+                            if (edge == 0 || ev.actionMasked == MotionEvent.ACTION_DOWN) taps.onTouchEvent(ev)
+                            if (ev.actionMasked == MotionEvent.ACTION_DOWN) { flingVx = 0f; flingVy = 0f; removeCallbacks(fling); vel?.recycle(); vel = android.view.VelocityTracker.obtain() }
+                            vel?.addMovement(ev)
                             when (ev.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
                                     lx = ev.x; ly = ev.y; moved = false; downY = ev.y
@@ -1149,7 +1194,15 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                                     if (!rd.useSensor) rd.pitch = (rd.pitch - dy * k).coerceIn(-85f, 85f)
                                     lx = ev.x; ly = ev.y; requestRender()
                                 }
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (edge != 0) { gestureHint = null; gestureLevel = null }; if (!moved && ev.actionMasked == MotionEvent.ACTION_UP) { showControls = !showControls } }
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                    if (edge != 0) { gestureHint = null; gestureLevel = null }
+                                    else if (moved && ev.actionMasked == MotionEvent.ACTION_UP && !scale.isInProgress) vel?.let { v ->
+                                        v.computeCurrentVelocity(1) // 像素/毫秒
+                                        flingVx = v.xVelocity.coerceIn(-6f, 6f); flingVy = v.yVelocity.coerceIn(-6f, 6f)
+                                        if (abs(flingVx) + abs(flingVy) > 0.3f) postOnAnimation(fling)
+                                    }
+                                    vel?.recycle(); vel = null
+                                }
                             }
                             true
                         }
@@ -1270,7 +1323,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             }
 
             // ---------------- 字幕（外挂优先，没有就显示内嵌）
-            (extSubText.value ?: embSubText.value)?.takeIf { !vrc.isVr }?.let { t ->
+            (extSubText.value ?: embSubText.value)?.takeIf { !vrc.isVr || !vrc.glasses }?.let { t ->
                 SubtitleText(t, subSize.intValue / 100f, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .padding(bottom = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * subBottom.intValue / 100).dp + if (showControls && !locked) 64.dp else 0.dp, start = 24.dp, end = 24.dp))
             }
@@ -1304,6 +1357,19 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 Column(Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 32.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC000000)).padding(horizontal = 22.dp, vertical = 14.dp)) {
                     Text(t, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     if (!t.startsWith("选台") && !t.startsWith("没有")) epgLine()?.let { Text(it, color = Color.White.copy(0.75f), fontSize = 13.sp, maxLines = 2) }
+                }
+            }
+            // 分辨率像 VR：一排一键选择，10 秒没选自动收起
+            val sug = vrSuggest.value
+            if (sug.isNotEmpty() && !vrc.isVr) {
+                LaunchedEffect(sug) { delay(10_000); vrSuggest.value = emptyList() }
+                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xCC000000)).padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("像 VR 全景视频：", color = Color.White, fontSize = 13.sp)
+                    sug.forEach { c -> Text(VrConfig.shortLabel(c), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(C.Accent).clickable { vrSuggest.value = emptyList(); applyVr(c, save = true) }.padding(horizontal = 12.dp, vertical = 6.dp)) }
+                    Text("不是", color = Color.White.copy(0.7f), fontSize = 13.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { vrSuggest.value = emptyList(); saveVr(VrConfig()) }.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
             gestureHint?.let {
@@ -1466,8 +1532,6 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 }
             }
 
-            // ---------------- 儿童模式：今天时间到
-            if (kidsLock.value) KidsLockOverlay()
 
             // ---------------- 右侧面板
             AnimatedVisibility(panel.isNotEmpty(), Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
