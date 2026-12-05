@@ -3,6 +3,7 @@ package com.ggaag.filmbox.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,6 +31,8 @@ object LinkParse {
         class BiliShort(val url: String) : Link("B 站短链")
         class BiliAv(val aid: Long, val page: Int = 1) : Link("B 站视频")
         class Douyin(val url: String, val id: String?) : Link("抖音")
+        class DouyinLive(val url: String) : Link("抖音直播")
+        class TikTok(val url: String) : Link("TikTok")
     }
 
     // ---------------- 解析日志：最近 200 行，设置页和解析失败时都能看、能复制
@@ -69,7 +72,9 @@ object LinkParse {
                     BV_RE.find(u)?.let { return Link.Bili(it.groupValues[1], page(u)) }
                     AV_RE.find(u)?.let { return Link.BiliAv(it.groupValues[1].toLong(), page(u)) }
                 }
+                host == "live.douyin.com" || host == "webcast.amemv.com" -> return Link.DouyinLive(u)
                 host.endsWith("douyin.com") || host.endsWith("iesdouyin.com") -> return Link.Douyin(u, dyId(u))
+                host.endsWith("tiktok.com") -> return Link.TikTok(u)
             }
         }
         BV_RE.find(t)?.let { return Link.Bili(it.groupValues[1]) }
@@ -83,7 +88,78 @@ object LinkParse {
         val video: String = "",                 // 视频（无水印）
         val images: List<Image> = emptyList(),  // 图文
         val music: String = "", val w: Int = 0, val h: Int = 0,
+        val direct: Boolean = false,            // 地址直接能播（直播 / TikTok / 解析服务器给的），不再走 douyin:<id>
     ) { val isGallery get() = images.isNotEmpty() }
+
+    // ---------------- 自建解析服务器（DouK Lite，5.4.1）：设置里填地址和密钥后优先用它，官方分享页兜底
+    private fun doukOn() = runCatching { Store.doukServer.isNotBlank() && Store.doukKey.isNotBlank() }.getOrDefault(false)
+
+    /** 调 DouK 接口，返回 data；code != 0 抛中文原因 */
+    fun douk(path: String, q: Map<String, String>, server: String = Store.doukServer, key: String = Store.doukKey): JSONObject {
+        val base = server.trim().trimEnd('/').let { if (it.startsWith("http")) it else "https://$it" }
+        val url = base.toHttpUrl().newBuilder().also { b ->
+            path.trim('/').split('/').forEach { b.addPathSegment(it) }
+            q.forEach { (k, v) -> b.addQueryParameter(k, v) }
+        }.build()
+        log("解析服务器：${url.encodedPath}${q.values.firstOrNull()?.let { " ← " + it.take(80) } ?: ""}")
+        val text = Net.strictClient.newBuilder().readTimeout(40, java.util.concurrent.TimeUnit.SECONDS).build()
+            .newCall(Request.Builder().url(url).header("X-API-Key", key).header("User-Agent", "YingXia").build()).execute().use { r ->
+                log("解析服务器 → HTTP ${r.code}"); r.body!!.string()
+            }
+        val o = runCatching { JSONObject(text) }.getOrElse { throw RuntimeException("解析服务器返回的不是 JSON（${text.take(60)}）") }
+        if (o.optInt("code", -1) != 0) throw RuntimeException(o.optString("msg").ifBlank { "解析服务器返回 ${o.optInt("code")}" }.also { log("解析服务器失败：$it") })
+        return o.optJSONObject("data") ?: JSONObject()
+    }
+
+    /** 设置页「测试」：返回密钥名或抛错 */
+    suspend fun doukCheck(server: String, key: String): String = withContext(Dispatchers.IO) { douk("api/auth/check", emptyMap(), server, key).optString("name").ifBlank { "密钥有效" } }
+
+    /** DouK 作品 JSON → Post */
+    fun fromDouk(d: JSONObject): Post {
+        val v = d.optJSONObject("video")
+        val imgs = d.optJSONArray("images")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { im ->
+            val u = im.optString("url"); if (u.isBlank()) null else Image(u, im.optString("live_video").ifBlank { im.optString("live_download") }) } } }.orEmpty()
+        val m = d.optJSONObject("music")
+        val tk = d.optString("platform") == "tiktok"
+        val video = v?.let { if (tk) it.optString("play").ifBlank { it.optString("url") } else it.optString("url").ifBlank { it.optString("play") } }.orEmpty()
+        return Post(d.optString("id"), d.optString("desc").ifBlank { if (tk) "TikTok 作品" else "抖音作品" }, d.optJSONObject("author")?.optString("nickname").orEmpty(),
+            d.optString("cover"), if (imgs.isEmpty()) video else "", imgs, m?.optString("url")?.ifBlank { m.optString("download") }.orEmpty(),
+            v?.optInt("width") ?: 0, v?.optInt("height") ?: 0, direct = tk)
+    }
+
+    /** DouK 直播 JSON → Post（直接地址） */
+    fun fromDoukLive(d: JSONObject): Post {
+        if (!d.optBoolean("living")) throw RuntimeException("主播没在直播（${d.optString("title").ifBlank { "抖音直播" }}）")
+        fun pick(k: String) = d.optJSONArray(k)?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }.orEmpty()
+        val s = (pick("flv") + pick("hls")).firstOrNull { it.optString("url").isNotBlank() } ?: throw RuntimeException("没拿到拉流地址")
+        log("抖音直播：${s.optString("quality")} ${s.optString("url").take(100)}")
+        return Post(d.optString("web_rid").ifBlank { d.optString("room_id") }, d.optString("title").ifBlank { "抖音直播" } + " · " + d.optJSONObject("anchor")?.optString("nickname").orEmpty(),
+            d.optJSONObject("anchor")?.optString("nickname").orEmpty(), d.optString("cover"), s.optString("url"), direct = true)
+    }
+
+    suspend fun viaDouk(l: Link): Post = withContext(Dispatchers.IO) {
+        when (l) {
+            is Link.DouyinLive -> fromDoukLive(douk("api/douyin/live", mapOf("url" to l.url)))
+            is Link.TikTok -> fromDouk(douk("api/tiktok/detail", mapOf("url" to l.url)))
+            is Link.Douyin -> fromDouk(douk("api/douyin/detail", if (l.id != null) mapOf("id" to l.id) else mapOf("url" to l.url)))
+            else -> throw IllegalArgumentException()
+        }.also { log("解析服务器成功：${if (it.isGallery) "图文 ${it.images.size} 张" else "视频"}「${it.title.take(30)}」") }
+    }
+
+    /** 统一入口：有解析服务器先用它，失败再走官方分享页（直播 / TikTok 只能靠服务器） */
+    suspend fun open(l: Link): Post {
+        if (l is Link.DouyinLive || l is Link.TikTok) {
+            if (!doukOn()) throw RuntimeException("${l.label}要用解析服务器，先到 设置 → 片源与网络 → 抖音解析服务器 填地址和密钥")
+            return viaDouk(l)
+        }
+        val dl = l as Link.Douyin
+        if (doukOn()) {
+            val r = runCatching { viaDouk(dl) }
+            r.getOrNull()?.let { p -> if (p.id.isNotBlank()) postCache[p.id] = System.currentTimeMillis() to p; return p }
+            log("解析服务器失败，改用官方分享页：${r.exceptionOrNull()?.message}")
+        }
+        return douyin(dl)
+    }
 
     /** 跳转：短链 → 真实地址（不跟到底也没关系，拿到 Location 里的 id 就行） */
     private fun follow(url: String, ua: String): String {
@@ -140,6 +216,9 @@ object LinkParse {
 
     suspend fun douyinById(id: String, fresh: Boolean = false): Post = withContext(Dispatchers.IO) {
         if (!fresh) postCache[id]?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000 }?.let { return@withContext it.second }
+        if (doukOn()) runCatching { viaDouk(Link.Douyin("", id)) }.getOrNull()?.takeIf { it.video.isNotBlank() || it.isGallery }?.let {
+            postCache[id] = System.currentTimeMillis() to it; return@withContext it
+        }
         var last: String? = null
         for (kind in listOf("video", "note", "slides")) {
             val url = "https://www.iesdouyin.com/share/$kind/$id/"

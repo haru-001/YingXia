@@ -42,4 +42,18 @@ class LinkParseTest {
         assertTrue(Shorts.isPromo("小黄车 领券立减"))
         assertFalse(Shorts.isPromo("周末去海边拍照"))
     }
+
+    @Test fun douk() {
+        assertTrue(LinkParse.detect("https://live.douyin.com/82485729980") is LinkParse.Link.DouyinLive)
+        assertTrue(LinkParse.detect("https://vm.tiktok.com/ZMabc/") is LinkParse.Link.TikTok)
+        val v = LinkParse.fromDouk(org.json.JSONObject("""{"platform":"douyin","type":"video","id":"737","desc":"x","author":{"nickname":"萧萧"},
+            "video":{"url":"https://aweme.snssdk.com/aweme/v1/play/?video_id=v03&ratio=1080p&line=0","width":1920,"height":1080},"images":[],"music":{"url":""}}"""))
+        assertEquals("https://aweme.snssdk.com/aweme/v1/play/?video_id=v03&ratio=1080p&line=0", v.video); assertFalse(v.isGallery); assertFalse(v.direct)
+        val g = LinkParse.fromDouk(org.json.JSONObject("""{"platform":"douyin","type":"images","id":"767","desc":"","author":{"nickname":"无人侯"},"video":null,
+            "images":[{"url":"https://p26-sign.douyinpic.com/a.jpeg"},{"url":"https://p26-sign.douyinpic.com/b.jpeg","live_video":"https://v.douyinvod.com/l.mp4"}],"music":{"url":"https://m.mp3"}}"""))
+        assertTrue(g.isGallery); assertEquals("https://v.douyinvod.com/l.mp4", g.images[1].live); assertEquals("https://m.mp3", g.music); assertEquals("抖音作品", g.title)
+        val l = LinkParse.fromDoukLive(org.json.JSONObject("""{"living":true,"web_rid":"82","title":"t","anchor":{"nickname":"a"},"flv":[{"quality":"原画","url":"https://pull.flv"}],"hls":[]}"""))
+        assertEquals("https://pull.flv", l.video); assertTrue(l.direct)
+        try { LinkParse.fromDoukLive(org.json.JSONObject("""{"living":false,"title":"x"}""")); fail() } catch (e: RuntimeException) { assertTrue(e.message!!.contains("没在直播")) }
+    }
 }

@@ -65,6 +65,21 @@
 - 设置「严格校验 HTTPS 证书」（默认关）：片源/播放/下载/封面跟随它；更新、安装包、WebDAV、豆瓣始终严格。封面客户端重启后生效。
 - 体积：arm64 27,132,420 字节、armv7 24,284,143 字节（比 3.1 各多约 3.5KB）。
 
+## 5.5.0（versionCode 28；CI 编译为 5.5.<构建序号>）：接入自建抖音解析服务器（DouK Lite），加抖音直播间、TikTok 链接
+
+没有新增或删除文件，改了 `data/LinkParse.kt`、`ui/LinkOpen.kt`、`data/Store.kt`、`ui/MineScreens.kt`。
+
+- 起因：5.4.0 真机上剪贴板解析抖音失败（官方分享页不给数据）。
+- 设置 → 片源与网络 →「抖音解析服务器」：填地址（默认 `https://harua.qzz.io`）和密钥（API Key），保存时会调 `/api/auth/check` 校验。密钥清空就是关闭。密钥只存在本机 prefs，不写进源码。
+- 启用后：
+  - 抖音作品先走 `/api/douyin/detail?id=|url=`（请求头 `X-API-Key`），失败再走官方分享页；`douyin:<id>` 播放时取地址也先走服务器。
+  - 视频用 `video.url`（无水印 1080P，302 到 douyinvod，实测海外 IP 能播）；图集用 `images[].url`，实况用 `live_video`，音乐用 `music.url`。
+  - 新识别 `live.douyin.com/<房间号>` → `/api/douyin/live`，取 FLV 或 HLS 拉流地址直接播放；没开播会提示。
+  - 新识别 `tiktok.com` / `vm.tiktok.com` → `/api/tiktok/detail`，用 `video.play`（签名代理，6 小时有效）。
+  - 抖音直播和 TikTok 只能靠服务器，没配置时会提示去设置里填。
+- 每一步都写进解析日志（服务器路径、HTTP 状态、失败原因）。
+- 测试：`LinkParseTest.douk`，覆盖直播、TikTok 识别，DouK 视频、图集、实况、音乐、直播 JSON 的转换，以及未开播时的报错。
+
 ## 5.4.0（versionCode 27；CI 编译为 5.4.<构建序号>）：链接直接播（B 站 / 抖音视频与图文）、短视频跳过带货
 
 新增文件：`data/LinkParse.kt`、`ui/LinkOpen.kt`（没有删除文件）。

@@ -360,6 +360,13 @@ object Store {
     var clipLast: String
         get() = sp.getString("clip_last", "").orEmpty()
         set(v) { sp.edit().putString("clip_last", v).apply() }
+    /** 自建抖音解析服务器（DouK Lite）：地址 + 密钥，都填了才启用 */
+    var doukServer: String
+        get() = sp.getString("douk_server", "https://harua.qzz.io").orEmpty()
+        set(v) { sp.edit().putString("douk_server", v.trim()).apply() }
+    var doukKey: String
+        get() = sp.getString("douk_key", "").orEmpty()
+        set(v) { sp.edit().putString("douk_key", v.trim()).apply() }
     /** 短视频：标题像带货 / 推广的自动跳过 */
     var shortsSkipPromo: Boolean
         get() = sp.getBoolean("shorts_skip_promo", true)

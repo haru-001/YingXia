@@ -71,10 +71,13 @@ object LinkInbox {
     /** 打开：视频进全屏播放器，图文进图集页 */
     suspend fun open(ctx: Context, l: LinkParse.Link) {
         when (l) {
-            is LinkParse.Link.Douyin -> {
-                val p = LinkParse.douyin(l)
-                if (p.isGallery) { LinkParse.gallery.value = p; PendingNav.route.value = Routes.DY_GALLERY }
-                else play(ctx, p.title.take(60), LinkParse.DY_SCHEME + p.id)
+            is LinkParse.Link.Douyin, is LinkParse.Link.DouyinLive, is LinkParse.Link.TikTok -> {
+                val p = LinkParse.open(l)
+                when {
+                    p.isGallery -> { LinkParse.gallery.value = p; PendingNav.route.value = Routes.DY_GALLERY }
+                    p.direct -> play(ctx, p.title.take(60), p.video, resolve = false)
+                    else -> play(ctx, p.title.take(60), LinkParse.DY_SCHEME + p.id)
+                }
             }
             else -> { val (scheme, title) = LinkParse.bili(l); play(ctx, title, scheme) }
         }
@@ -237,4 +240,37 @@ suspend fun saveImageToAlbum(ctx: Context, url: String, base: String): Unit = wi
         val f = java.io.File(dir, name); f.writeBytes(bytes)
         runCatching { android.media.MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf(mime), null) }
     }
+}
+
+/** 设置：自建抖音解析服务器（DouK Lite） */
+@Composable fun DoukDialog(onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var server by remember { mutableStateOf(Store.doukServer) }
+    var key by remember { mutableStateOf(Store.doukKey) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = onDone, containerColor = C.Surface,
+        title = { Text("抖音解析服务器", color = C.Text) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("填自己搭的 DouK Lite。启用后抖音作品先走它，失败再用官方分享页；抖音直播间、TikTok 链接只能靠它。密钥清空就是关闭。", color = C.Sub, fontSize = 12.sp)
+                OutlinedTextField(server, { server = it }, label = { Text("地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(key, { key = it }, label = { Text("密钥（API Key）") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                msg?.let { Text(it, color = if (it.startsWith("✓")) C.Accent else Color(0xFFFF8A80), fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                if (key.isBlank()) { Store.doukServer = server; Store.doukKey = ""; onDone(); return@TextButton }
+                busy = true; msg = "检测中…"
+                scope.launch {
+                    runCatching { LinkParse.doukCheck(server, key) }
+                        .onSuccess { Store.doukServer = server; Store.doukKey = key; msg = "✓ 已连接（$it）"; kotlinx.coroutines.delay(700); onDone() }
+                        .onFailure { msg = "连不上：${it.message}" }
+                    busy = false
+                }
+            }) { Text("保存", color = C.Accent) }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("取消", color = C.Sub) } })
 }
