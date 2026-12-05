@@ -353,6 +353,17 @@ object Store {
     var vrIpd: Float
         get() = sp.getFloat("vr_ipd", 0f)
         set(v) { sp.edit().putFloat("vr_ipd", v).apply() }
+    // ---------- 链接识别（5.4.0）
+    var clipDetect: Boolean
+        get() = sp.getBoolean("clip_detect", true)
+        set(v) { sp.edit().putBoolean("clip_detect", v).apply() }
+    var clipLast: String
+        get() = sp.getString("clip_last", "").orEmpty()
+        set(v) { sp.edit().putString("clip_last", v).apply() }
+    /** 短视频：标题像带货 / 推广的自动跳过 */
+    var shortsSkipPromo: Boolean
+        get() = sp.getBoolean("shorts_skip_promo", true)
+        set(v) { sp.edit().putBoolean("shorts_skip_promo", v).apply() }
     /** 上次选的显示方式（手机单屏 / VR 眼镜），新的 VR 视频沿用 */
     var vrGlasses: Boolean
         get() = sp.getBoolean("vr_glasses", false)

@@ -475,7 +475,13 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 val t = runCatching { PlayResolver.resolve(this@PlayerActivity, it2.url, PlayQueue.site, PlayQueue.lineName) }.getOrNull()
                 if (t == null) { if (!refreshFromSource(i, startAt) && !autoSwitchSource(startAt)) error.value = "地址解析失败"; return@launch }
                 MediaSpec(t.url, t.headers, it2.title)
-            } else MediaSpec(it2.url, emptyMap(), it2.title)
+            } else {
+                // 直接地址：抖音 / B 站的 CDN 要带 Referer（5.4.0）
+                val host = runCatching { android.net.Uri.parse(it2.url).host }.getOrNull()
+                val hd = when { com.ggaag.filmbox.data.LinkParse.needsDyReferer(host) -> com.ggaag.filmbox.data.LinkParse.dyHeaders
+                    com.ggaag.filmbox.data.Shorts.needsReferer(host) -> com.ggaag.filmbox.data.Shorts.headers; else -> emptyMap() }
+                MediaSpec(it2.url, hd, it2.title)
+            }
             status.value = "正在缓冲…"
             currentSpec = spec; currentStart = startAt
             engine?.load(spec, startAt); engine?.setSpeed(speed.floatValue)

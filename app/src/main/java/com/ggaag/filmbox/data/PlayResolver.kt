@@ -64,6 +64,7 @@ object PlayResolver {
 
     suspend fun resolve(ctx: Context, raw: String, site: Source?, flag: String = ""): Target {
         if (raw.startsWith(Shorts.SCHEME)) return Shorts.resolveScheme(raw)   // 短视频全屏（5.1.0）
+        if (raw.startsWith(LinkParse.DY_SCHEME)) return LinkParse.resolveScheme(raw)   // 抖音分享链接（5.4.0）
         cached(raw)?.let { return it }
         if (needsVipParse(raw, flag)) vipResolve(ctx, raw, flag)?.let { return remember(raw, it) }
         return remember(raw, resolveRaw(ctx, raw, site))

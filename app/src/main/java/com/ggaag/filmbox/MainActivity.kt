@@ -56,11 +56,24 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleViewIntent(intent) }
 
+    /** 回到 App 时看看剪贴板里有没有 B 站 / 抖音链接（安卓 10+ 只有拿到焦点时才能读剪贴板） */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) window.decorView.postDelayed({ runCatching { LinkInbox.checkClipboard(this) } }, 300)
+    }
+
     /** 从文件管理器“用其他应用打开”视频 */
     private fun handleViewIntent(i: Intent?) {
         if (i?.getStringExtra("open") == "favs") { PendingNav.route.value = Routes.FAVS; return }
+        // 别的 App 里点「分享」→ 影匣（5.4.0）
+        if (i?.action == Intent.ACTION_SEND) {
+            val t = i.getStringExtra(Intent.EXTRA_TEXT).orEmpty() + " " + i.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            if (!LinkInbox.offer(t, auto = true)) Toast.makeText(this, "没有识别到 B 站或抖音链接", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (i?.action != Intent.ACTION_VIEW) return
         val uri = i.data ?: return
+        if ((uri.scheme == "http" || uri.scheme == "https") && LinkInbox.offer(uri.toString(), auto = true)) return
         val name = uri.lastPathSegment?.substringAfterLast('/') ?: "视频"
         PlayQueue.local(listOf(PlayQueue.Item(name, uri.toString(), uri.scheme == "http" || uri.scheme == "https", name)), 0)
         startActivity(Intent(this, PlayerActivity::class.java))
@@ -73,7 +86,7 @@ object PendingNav { val route = kotlinx.coroutines.flow.MutableStateFlow<String?
 object Routes {
     const val HOME = "home"; const val LIVE = "live"; const val SEARCH = "search"; const val DL = "downloads"; const val LOCAL = "local"; const val MINE = "mine"
     const val DETAIL = "detail/{site}/{id}"; const val SOURCES = "sources"; const val HISTORY = "history"; const val FAVS = "favs"; const val SETTINGS = "settings"; const val HUB = "hub"
-    const val SHORTS = "shorts"
+    const val SHORTS = "shorts"; const val DY_GALLERY = "dygallery"
     const val STATS = "stats"; const val REMOTE = "remote"
     fun detail(site: String, id: String) = "detail/${Uri.encode(site)}/${Uri.encode(id)}"
     fun search(q: String = "") = if (q.isEmpty()) SEARCH else "$SEARCH?q=${Uri.encode(q)}"
@@ -110,6 +123,7 @@ fun AppRoot() {
         dismissButton = { TextButton(onClick = { askExit = false }) { Text("取消", color = C.Sub) } })
 
     AutoUpdateCheck()
+    LinkPrompt()
     val ctx0 = androidx.compose.ui.platform.LocalContext.current
     val tv = remember { useTvUi(ctx0) }
     CompositionLocalProvider(LocalIsTv provides tv) {
@@ -139,6 +153,7 @@ fun AppRoot() {
             composable(Routes.HOME) { com.ggaag.filmbox.ui.WithAnim(this) { HomeScreen(nav) } }
             composable(Routes.LIVE) { LiveScreen(nav) }
             composable(Routes.SHORTS) { ShortsScreen(nav) }
+            composable(Routes.DY_GALLERY) { DyGalleryScreen(nav) }
             composable(Routes.SEARCH + "?q={q}", arguments = listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) {
                 com.ggaag.filmbox.ui.WithAnim(this) { SearchScreen(nav, it.arguments?.getString("q").orEmpty()) }
             }

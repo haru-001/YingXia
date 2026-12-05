@@ -412,6 +412,12 @@ fun SettingsScreen(nav: NavHostController) {
         }
         Text("片源与网络", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
         Column(Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card)) {
+            // 5.4.0：剪贴板 / 分享链接
+            var clip by remember { mutableStateOf(Store.clipDetect) }
+            var showLinkLog by remember { mutableStateOf(false) }
+            MineRow(Icons.Default.ContentPaste, "识别剪贴板里的链接", "复制了 B 站 / 抖音链接，回到影匣时提示直接播放；点这里看解析日志",
+                trailing = { Switch(clip, { clip = it; Store.clipDetect = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { showLinkLog = true }
+            if (showLinkLog) LinkLogDialog { showLinkLog = false }
             var parseN by remember { mutableIntStateOf(Store.parses().size) }
             MineRow(Icons.Default.Link, "解析接口：$parseN 个", if (parseN == 0) "在源库订阅里填 TVBox 配置地址会自动导入，用于腾讯/爱奇艺等需要解析的线路" else "来自 TVBox 配置，点击清空（播放器「更多」里可按线路单独选）") {
                 if (parseN > 0) { Store.saveParses(emptyList()); parseN = 0; android.widget.Toast.makeText(ctx, "已清空解析接口", android.widget.Toast.LENGTH_SHORT).show() }

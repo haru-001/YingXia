@@ -110,7 +110,7 @@ fun SearchScreen(nav: NavHostController, initial: String, vm: SearchVm = viewMod
         kotlinx.coroutines.delay(350)
         suggests = runCatching { Douban.suggest(text.trim()) }.getOrDefault(emptyList())
     }
-    fun go(k: String) { val kw = cleanKw(k); text = kw; suggests = emptyList(); kb?.hide(); vm.search(kw); history = Store.searchHistory }
+    fun go(k: String) { if (com.ggaag.filmbox.ui.LinkInbox.offer(k, auto = true)) { kb?.hide(); return }; val kw = cleanKw(k); text = kw; suggests = emptyList(); kb?.hide(); vm.search(kw); history = Store.searchHistory }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -122,13 +122,13 @@ fun SearchScreen(nav: NavHostController, initial: String, vm: SearchVm = viewMod
                     if (text.isEmpty()) Text("输入片名，全部片源一起搜", color = C.Dim, fontSize = 14.sp)
                     BasicTextField(text, { text = it; if (vm.searched && it != vm.query) vm.searched = false }, singleLine = true, textStyle = TextStyle(color = C.Text, fontSize = 14.sp), cursorBrush = SolidColor(C.Accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { kb?.hide(); vm.search(text); history = Store.searchHistory }),
+                        keyboardActions = KeyboardActions(onSearch = { kb?.hide(); if (!LinkInbox.offer(text, auto = true)) { vm.search(text); history = Store.searchHistory } }),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus))
                 }
                 if (text.isNotEmpty()) Icon(Icons.Default.Close, null, tint = C.Sub, modifier = Modifier.size(18.dp).clickable { text = "" })
             }
             Spacer(Modifier.width(10.dp))
-            Text("搜索", color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { kb?.hide(); vm.search(text); history = Store.searchHistory })
+            Text("搜索", color = C.Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { kb?.hide(); if (!LinkInbox.offer(text, auto = true)) { vm.search(text); history = Store.searchHistory } })
             // 电视上遥控器打字太累：手机扫码输入（5.0.0）
             if (LocalIsTv.current) { Spacer(Modifier.width(12.dp)); Text("📱 手机输入", color = C.Sub, fontSize = 14.sp, modifier = Modifier.clip(RoundedCornerShape(50)).clickable { nav.navigate(com.ggaag.filmbox.Routes.REMOTE) }.padding(horizontal = 10.dp, vertical = 6.dp)) }
         }

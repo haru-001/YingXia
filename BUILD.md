@@ -65,6 +65,29 @@
 - 设置「严格校验 HTTPS 证书」（默认关）：片源/播放/下载/封面跟随它；更新、安装包、WebDAV、豆瓣始终严格。封面客户端重启后生效。
 - 体积：arm64 27,132,420 字节、armv7 24,284,143 字节（比 3.1 各多约 3.5KB）。
 
+## 5.4.0（versionCode 27；CI 编译为 5.4.<构建序号>）：链接直接播（B 站 / 抖音视频与图文）、短视频跳过带货
+
+新增文件：`data/LinkParse.kt`、`ui/LinkOpen.kt`（没有删除文件）。
+
+### 链接识别（`data/LinkParse.kt`）
+- 三个入口：① 复制了链接回到影匣时弹窗「用影匣打开」（同一段文字只提示一次，设置 → 片源与网络里可关）；② 别的 App 里「分享」→ 影匣；③ 搜索框粘贴链接直接打开。浏览器里点 b23.tv / v.douyin.com 也能选影匣。
+- B 站：BV 号、av 号、b23.tv 短链（跟跳转拿 BV）、`?p=` 分 P → `x/web-interface/view` 取 cid → 走现有 `bshort:` 播放（html5 mp4，720P），不经过第三方。
+- 抖音：v.douyin.com 短链跟跳转拿作品 id（也认 /video/ /note/ /slides/ /share/… modal_id aweme_id）→ 请求官方分享页 `iesdouyin.com/share/{video,note,slides}/<id>/`（iPhone UA）→ 读 `window._ROUTER_DATA` 里 `videoInfoRes.item_list[0]`：
+  - 视频：`play_addr.url_list` 里 `playwm` 换 `play` 去水印；没有就用 uri 拼 `aweme/v1/play/?video_id=`。播放走 `douyin:<id>`，每次播放现取地址（30 分钟缓存）。
+  - 图文：`images[].url_list` 原图，`images[].video` 实况，`music.play_url` 背景音乐。
+- 抖音 CDN（douyinvod / douyinpic / snssdk / amemv …）自动带 Referer；全屏播放器对不需要解析的直接地址也按域名补 Referer（B 站随机接口的地址同样受益）。
+- **解析日志**：每一步（跳转、HTTP 状态、页面里有没有数据）都记下来，最近 200 行。解析失败的弹窗里、设置 → 片源与网络 →「识别剪贴板里的链接」点开都能看、能复制。
+- 注意：开发环境是海外 IP，抖音分享页没给作品数据（`videoInfoRes` 为 null），所以抖音部分只用构造的数据测过解析逻辑，**需要国内真机验证**。不行就把解析日志发过来。
+
+### 抖音图文页（`ui/LinkOpen.kt` DyGalleryScreen，路由 `dygallery`）
+- 左右滑看图，显示 第几张/共几张；保存这张 / 全部保存到相册 Pictures/影匣（webp 原样存）；有实况的显示「播放实况」；有背景音乐自动循环播放，右上角可关。
+
+### 短视频跳过带货和推广
+- 标题里有「推广、广告、带货、同款、链接在、购物车、小黄车、领券、优惠券、下单、种草、团购、秒杀、直播间、淘宝、京东…」的自动过滤。默认开，短视频顶栏 ⚙ 里可关。
+
+### 测试
+- 新增 `LinkParseTest`：链接识别（b23、BV+分P、抖音分享文字、modal_id、note）、分享页解析（视频去水印、图文+实况、无数据返回 null）、带货标题判断。
+
 ## 5.3.0（versionCode 26；CI 编译为 5.3.<构建序号>）：去掉儿童模式、设置页精简、检查更新一点就查、VR 全景适配
 
 **删除文件：`app/src/main/java/com/ggaag/filmbox/data/Kids.kt`**（覆盖源码后请手动删掉这个文件，否则编译会报重复/找不到引用）。

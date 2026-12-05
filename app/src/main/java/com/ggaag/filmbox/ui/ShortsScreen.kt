@@ -74,6 +74,7 @@ import androidx.navigation.NavHostController
 import com.ggaag.filmbox.data.Net
 import com.ggaag.filmbox.data.Shorts
 import com.ggaag.filmbox.data.Stats
+import com.ggaag.filmbox.data.Store
 import com.ggaag.filmbox.player.MediaCache
 import com.ggaag.filmbox.player.NextPreloader
 import com.ggaag.filmbox.player.PlayQueue
@@ -144,7 +145,8 @@ fun ShortsScreen(nav: NavHostController, vm: ShortsVm = viewModel()) {
         val http = OkHttpDataSource.Factory(Net.client).setUserAgent(Shorts.UA)
         // 只有 B 站的地址带 Referer（随机接口的快手 CDN 不需要）
         val withRef = androidx.media3.datasource.ResolvingDataSource.Factory(http) { spec ->
-            if (Shorts.needsReferer(spec.uri.host)) spec.withAdditionalHeaders(mapOf("Referer" to Shorts.REFERER)) else spec
+            if (Shorts.needsReferer(spec.uri.host)) spec.withAdditionalHeaders(mapOf("Referer" to Shorts.REFERER))
+            else if (com.ggaag.filmbox.data.LinkParse.needsDyReferer(spec.uri.host)) spec.withAdditionalHeaders(mapOf("Referer" to com.ggaag.filmbox.data.LinkParse.DY_REFERER)) else spec
         }
         ExoPlayer.Builder(ctx).setMediaSourceFactory(ProgressiveMediaSource.Factory(MediaCache.wrap(ctx, withRef))).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
@@ -471,6 +473,12 @@ private fun ShortPage(it: Shorts.Item, active: Boolean, player: ExoPlayer?, show
         title = { Text("短视频源") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                var promo by remember { mutableStateOf(Store.shortsSkipPromo) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("跳过带货和推广", fontSize = 14.sp); Text("标题里有推广、同款、领券、小黄车之类的自动划走（下次刷新生效）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    Switch(promo, { promo = it; Store.shortsSkipPromo = it })
+                }
+                HorizontalDivider()
                 Text("填一个随机视频接口（每次请求返回一条视频），或一个 GitHub 源列表地址（JSON：[{\"name\",\"api\",\"key\"}]），整批导入。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(url, { url = it }, label = { Text("接口或源列表地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(name, { name = it }, label = { Text("名字（单个接口时用）") }, singleLine = true, modifier = Modifier.fillMaxWidth())

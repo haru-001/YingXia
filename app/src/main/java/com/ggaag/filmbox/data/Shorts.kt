@@ -150,8 +150,13 @@ object Shorts {
             }
             else -> emptyList()
         }
-        list.filter { it.duration in 1..MAX_SEC && seen.add(it.bvid) }
+        list.filter { it.duration in 1..MAX_SEC && !(skipPromo() && isPromo(it.title)) && seen.add(it.bvid) }
     }
+
+    /** 带货 / 推广（5.4.0）：标题里有这些词的跳过。设置在短视频 ⚙ 里 */
+    private val PROMO = Regex("推广|广告|带货|同款|链接在|购物车|小黄车|领券|优惠券|券后|下单|好物推荐|好物分享|种草|团购|秒杀|直播间|拼多多|淘宝|京东|天猫|抖音商城|闭眼入|已补货|限时折扣|福利价")
+    fun isPromo(title: String) = PROMO.containsMatchIn(title)
+    private fun skipPromo() = runCatching { Store.shortsSkipPromo }.getOrDefault(true)
 
     /** 搜索：只要 10 分钟以内的。搜索结果没有 cid，播放前再查 */
     suspend fun search(q: String, page: Int): List<Item> = withContext(Dispatchers.IO) {

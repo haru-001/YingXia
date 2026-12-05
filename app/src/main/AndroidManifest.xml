@@ -72,6 +72,22 @@
                 <data android:pathPattern=".*\\.m3u8" />
                 <data android:host="*" />
             </intent-filter>
+            <!-- 5.4.0：分享到影匣（B 站 / 抖音的分享文字） -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- 5.4.0：在浏览器里点 B 站 / 抖音链接时可以选影匣打开 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="b23.tv" />
+                <data android:host="v.douyin.com" />
+                <data android:host="www.iesdouyin.com" />
+            </intent-filter>
         </activity>
 
         <!-- 桌面图标：默认「影匣」，设置里可以换成「计算器」伪装（二选一启用） -->
