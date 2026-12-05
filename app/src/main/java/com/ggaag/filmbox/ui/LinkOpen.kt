@@ -36,6 +36,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ggaag.filmbox.PendingNav
 import com.ggaag.filmbox.Routes
+import com.ggaag.filmbox.data.LinkHistory
 import com.ggaag.filmbox.data.LinkParse
 import com.ggaag.filmbox.data.Net
 import com.ggaag.filmbox.data.Store
@@ -69,17 +70,24 @@ object LinkInbox {
     }
 
     /** 打开：视频进全屏播放器，图文进图集页 */
-    suspend fun open(ctx: Context, l: LinkParse.Link) {
+    suspend fun open(ctx: Context, l: LinkParse.Link, text: String = "") {
+        val key = LinkHistory.keyOf(text)
         when (l) {
             is LinkParse.Link.Douyin, is LinkParse.Link.DouyinLive, is LinkParse.Link.TikTok -> {
                 val p = LinkParse.open(l)
+                if (key.isNotBlank()) LinkHistory.add(LinkHistory.Entry(key, l.label, p.title.take(80), p.cover, p.author,
+                    when { p.isGallery -> "图文 ${p.images.size} 张"; l is LinkParse.Link.DouyinLive -> "直播"; else -> "视频" }))
                 when {
                     p.isGallery -> { LinkParse.gallery.value = p; PendingNav.route.value = Routes.DY_GALLERY }
                     p.direct -> play(ctx, p.title.take(60), p.video, resolve = false)
                     else -> play(ctx, p.title.take(60), LinkParse.DY_SCHEME + p.id)
                 }
             }
-            else -> { val (scheme, title) = LinkParse.bili(l); play(ctx, title, scheme) }
+            else -> {
+                val (scheme, title) = LinkParse.bili(l)
+                if (key.isNotBlank()) LinkHistory.add(LinkHistory.Entry(key, l.label, title.take(80), kind = "视频"))
+                play(ctx, title, scheme)
+            }
         }
     }
     fun play(ctx: Context, title: String, url: String, resolve: Boolean = true) {
@@ -101,7 +109,7 @@ object LinkInbox {
         if (busy) return
         busy = true; err = null
         scope.launch {
-            runCatching { LinkInbox.open(ctx, pend.link) }
+            runCatching { LinkInbox.open(ctx, pend.link, pend.text) }
                 .onSuccess { LinkInbox.pending.value = null }
                 .onFailure { err = it.message ?: "解析失败" }
             busy = false
@@ -273,4 +281,37 @@ suspend fun saveImageToAlbum(ctx: Context, url: String, base: String): Unit = wi
             }) { Text("保存", color = C.Accent) }
         },
         dismissButton = { TextButton(onClick = onDone) { Text("取消", color = C.Sub) } })
+}
+
+/** 5.6.0：解析记录。点一条重新解析（地址有时效，不存直链），右边删除；底部可改保存上限 */
+@Composable fun LinkHistoryDialog(onDismiss: () -> Unit) {
+    val ver by LinkHistory.ver.collectAsState()
+    val list = remember(ver) { LinkHistory.list() }
+    var max by remember { mutableIntStateOf(Store.linkHistoryMax) }
+    val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()) }
+    AlertDialog(onDismissRequest = onDismiss, containerColor = C.Surface,
+        title = { Text("解析记录（${list.size}/${if (max > 0) max else "不保存"}）", color = C.Text) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (list.isEmpty()) Text(if (max > 0) "还没有记录。解析成功的链接会存在这里，点一下就能再打开。" else "已设为不保存。", color = C.Sub, fontSize = 13.sp)
+                list.forEach { e ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.Card).clickable { onDismiss(); LinkInbox.offer(e.url, auto = true) }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (e.cover.isNotBlank()) AsyncImage(e.cover, null, Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                        else Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(C.Surface), contentAlignment = Alignment.Center) { Icon(Icons.Default.Link, null, tint = C.Sub) }
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(e.title.ifBlank { e.url }, color = C.Text, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(e.label, e.kind, e.author, fmt.format(java.util.Date(e.time))).filter { it.isNotBlank() }.joinToString(" · "), color = C.Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { LinkHistory.remove(e.url) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "删除", tint = C.Sub, modifier = Modifier.size(18.dp)) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val c = LinkHistory.MAX_CHOICES; max = c[(c.indexOf(max).coerceAtLeast(0) + 1) % c.size]; LinkHistory.setMax(max)
+            }) { Text("上限：${if (max > 0) "$max 条" else "不保存"}", color = C.Accent) }
+        },
+        dismissButton = { Row { if (list.isNotEmpty()) TextButton(onClick = { LinkHistory.clear() }) { Text("清空", color = C.Sub) }; TextButton(onClick = onDismiss) { Text("关闭", color = C.Sub) } } })
 }

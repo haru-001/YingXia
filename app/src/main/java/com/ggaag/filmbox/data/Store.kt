@@ -367,6 +367,13 @@ object Store {
     var doukKey: String
         get() = sp.getString("douk_key", "").orEmpty()
         set(v) { sp.edit().putString("douk_key", v.trim()).apply() }
+    /** 5.6.0 解析记录：JSON 数组，最新在前；上限 linkHistoryMax（0 = 不保存） */
+    var linkHistoryJson: String
+        get() = sp.getString("link_history", "[]").orEmpty()
+        set(v) { sp.edit().putString("link_history", v).apply() }
+    var linkHistoryMax: Int
+        get() = sp.getInt("link_history_max", 10)
+        set(v) { sp.edit().putInt("link_history_max", v).apply() }
     /** 短视频：标题像带货 / 推广的自动跳过 */
     var shortsSkipPromo: Boolean
         get() = sp.getBoolean("shorts_skip_promo", true)

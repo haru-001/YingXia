@@ -65,6 +65,18 @@
 - 设置「严格校验 HTTPS 证书」（默认关）：片源/播放/下载/封面跟随它；更新、安装包、WebDAV、豆瓣始终严格。封面客户端重启后生效。
 - 体积：arm64 27,132,420 字节、armv7 24,284,143 字节（比 3.1 各多约 3.5KB）。
 
+## 5.6.0（versionCode 29；CI 编译为 5.6.<构建序号>）：解析记录，没配置解析服务器时给出提示
+
+新增 `data/LinkHistory.kt`、`app/src/test/.../data/LinkHistoryTest.kt`；改了 `ui/LinkOpen.kt`、`ui/MineScreens.kt`、`data/Store.kt`、`data/LinkParse.kt`。没有删除文件。
+
+- 解析记录：B 站、抖音、抖音直播、TikTok 链接解析成功后自动保存一条，内容有原链接、标题、封面、作者、类型（视频 / 图文 N 张 / 直播）和时间。同一链接只留最新一条。
+  - 上限默认 10 条，可选 10 / 20 / 50 / 100 / 不保存（prefs `link_history_max`）。调小时会截掉多出的条目。
+  - 入口在「设置 → 片源与网络 → 解析记录」。点一条重新解析并打开，因为直链有时效，所以只存原链接；每条右边可以删除，也能一键清空。
+- 起因：5.5.0 真机日志显示国内 IP 下官方分享页也不给数据，只有 loaderData 里的 video_layout 和 video_(id)/page。当时 App 里还没填密钥，所以没走解析服务器；填好后已确认能用。
+  - 没配置服务器时，解析日志会写一行提示，失败弹窗也会指到「设置 → 片源与网络 → 抖音解析服务器」。
+  - 密钥仍然只在 App 里填，不内置。
+- 测试：`LinkHistoryTest`，覆盖去重、上限、JSON 往返，以及从分享文案里取链接。
+
 ## 5.5.0（versionCode 28；CI 编译为 5.5.<构建序号>）：接入自建抖音解析服务器（DouK Lite），加抖音直播间、TikTok 链接
 
 没有新增或删除文件，改了 `data/LinkParse.kt`、`ui/LinkOpen.kt`、`data/Store.kt`、`ui/MineScreens.kt`。

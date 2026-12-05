@@ -418,6 +418,11 @@ fun SettingsScreen(nav: NavHostController) {
             MineRow(Icons.Default.ContentPaste, "识别剪贴板里的链接", "复制了 B 站 / 抖音链接，回到影匣时提示直接播放；点这里看解析日志",
                 trailing = { Switch(clip, { clip = it; Store.clipDetect = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent)) }) { showLinkLog = true }
             if (showLinkLog) LinkLogDialog { showLinkLog = false }
+            var showHist by remember { mutableStateOf(false) }
+            val histVer by com.ggaag.filmbox.data.LinkHistory.ver.collectAsState()
+            val histN = remember(histVer) { com.ggaag.filmbox.data.LinkHistory.list().size }
+            MineRow(Icons.Default.History, "解析记录：$histN 条", if (Store.linkHistoryMax > 0) "解析成功的链接自动保存，最多 ${Store.linkHistoryMax} 条，点一条再打开" else "已关闭保存，点这里改上限") { showHist = true }
+            if (showHist) LinkHistoryDialog { showHist = false }
             var showDouk by remember { mutableStateOf(false) }
             var doukSet by remember { mutableStateOf(Store.doukKey.isNotBlank()) }
             MineRow(Icons.Default.Dns, "抖音解析服务器", if (doukSet) "已启用：${Store.doukServer.removePrefix("https://")}（抖音 / 直播 / TikTok 优先用它）" else "填自建 DouK 地址和密钥后，抖音更稳，还能看抖音直播和 TikTok") { showDouk = true }

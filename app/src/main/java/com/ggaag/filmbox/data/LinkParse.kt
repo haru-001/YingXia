@@ -153,6 +153,7 @@ object LinkParse {
             return viaDouk(l)
         }
         val dl = l as Link.Douyin
+        if (!doukOn()) log("没配置解析服务器（设置 → 片源与网络 → 抖音解析服务器），只能试官方分享页")
         if (doukOn()) {
             val r = runCatching { viaDouk(dl) }
             r.getOrNull()?.let { p -> if (p.id.isNotBlank()) postCache[p.id] = System.currentTimeMillis() to p; return p }
@@ -238,7 +239,7 @@ object LinkParse {
                 return@withContext p
             }
         }
-        throw RuntimeException(last ?: "分享页没有返回作品数据（海外网络或作品已删除/私密）")
+        throw RuntimeException((last ?: "分享页没有返回作品数据") + if (!doukOn()) "。抖音官方分享页现在基本不给数据，请到 设置 → 片源与网络 → 抖音解析服务器 填密钥" else "")
     }
 
     /** 分享页 HTML → 作品。页面没数据返回 null（抛错表示页面格式变了） */

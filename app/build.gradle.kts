@@ -17,10 +17,10 @@ android {
         minSdk = 23  // 5.0.0 起不再支持安卓 5（Media3 1.9 要求安卓 6）
         targetSdk = 34
         // 版本号：本地编译就是下面两个值；GitHub Actions 编译时自动带上构建序号，每次编译都不一样、只增不减：
-        //   versionName 5.5.0 → 5.5.<第几次构建>，versionCode 28 → 28 * 10000 + 构建序号
+        //   versionName 5.6.0 → 5.6.<第几次构建>，versionCode 29 → 29 * 10000 + 构建序号
         // 每次发新功能版本就改这里（4.2.0/18 → 4.3.0/19 → …），之后 CI 的编译号自动接着往上走。
-        val baseCode = 28
-        val baseName = "5.5.0"
+        val baseCode = 29
+        val baseName = "5.6.0"
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = if (run != null) baseCode * 10000 + run else baseCode
         versionName = if (run != null) baseName.substringBeforeLast('.') + "." + run else baseName
@@ -44,7 +44,7 @@ android {
             buildConfigField("boolean", "TV", "true")
         }
     }
-    // 安装包文件名：YingXia_v5.5.37_Phone.apk / YingXia_v5.5.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
+    // 安装包文件名：YingXia_v5.6.37_Phone.apk / YingXia_v5.6.37_TV.apk（GitHub Release 不认中文文件名，所以用英文）
     applicationVariants.all {
         val v = this
         outputs.all {
