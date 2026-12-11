@@ -19,6 +19,15 @@ import java.nio.charset.CodingErrorAction
 object Subtitles {
     data class Cue(val start: Long, val end: Long, val text: String)
 
+    // 5.8.0 投屏下发字幕：把当前字幕（带上用户调的偏移）转成 SRT（DLNA 电视）/ WebVTT（Chromecast）
+    private fun stamp(ms: Long, sep: Char): String { val t = ms.coerceAtLeast(0); return "%02d:%02d:%02d%c%03d".format(t / 3600000, t / 60000 % 60, t / 1000 % 60, sep, t % 1000) }
+    fun toSrt(cues: List<Cue>, offset: Long = 0): String = cues.filter { it.end + offset > 0 }.mapIndexed { i, c ->
+        "${i + 1}\n${stamp(c.start + offset, ',')} --> ${stamp(c.end + offset, ',')}\n${c.text.trim()}\n"
+    }.joinToString("\n")
+    fun toVtt(cues: List<Cue>, offset: Long = 0): String = "WEBVTT\n\n" + cues.filter { it.end + offset > 0 }.joinToString("\n") { c ->
+        "${stamp(c.start + offset, '.')} --> ${stamp(c.end + offset, '.')}\n${c.text.trim()}\n"
+    }
+
     /** 字节 → 文本：BOM、UTF-8，不是合法 UTF-8 就按 GB18030（国内字幕大多是 GBK） */
     fun decode(b: ByteArray): String {
         if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE)

@@ -230,9 +230,35 @@ private val PlayerActivity.self get() = this
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun PlayerActivity.MorePanel() {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         PanelTitle("播放设置")
+        // 5.8.0：常用开关放最上面，点一下就切，不用进设置页
+        SectionLabel("常用开关（点一下切换，亮起为开）")
+        var auto by remember { mutableStateOf(Store.autoNext) }
+        var resume by remember { mutableStateOf(Store.resumeEnabled) }
+        var adf by remember { mutableStateOf(Store.hlsAdFilter) }
+        var stall by remember { mutableStateOf(Store.autoSwitchOnStall) }
+        var seg by remember { mutableStateOf(Store.segPrefetch) }
+        var tun by remember { mutableStateOf(Store.tunneling) }
+        var dm by remember { mutableStateOf(dmOn.value) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToggleChip("自动连播", auto) { auto = it; Store.autoNext = it }
+            ToggleChip("续播记忆", resume) { resume = it; Store.resumeEnabled = it }
+            ToggleChip("去广告", adf) { adf = it; Store.hlsAdFilter = it; flash(if (it) "去广告已开，下一集/重开生效" else "去广告已关，下一集/重开生效") }
+            ToggleChip("卡住换源", stall) { stall = it; Store.autoSwitchOnStall = it }
+            ToggleChip("弹幕", dm) { dm = it; dmOn.value = it; Danmaku.enabled = it; if (it && dmRaw.isEmpty()) loadDanmaku(index.intValue, force = true) }
+            if (Store.mediaCacheMb > 0) ToggleChip("分片预取", seg) { seg = it; Store.segPrefetch = it }
+            if (com.ggaag.filmbox.ui.useTvUi(self)) ToggleChip("隧道播放", tun) { tun = it; Store.tunneling = it; flash("重开视频后生效") }
+        }
+        // 5.8.0 进度接力
+        SectionLabel("到其他设备接着看")
+        val peers by com.ggaag.filmbox.data.DeviceLink.peers.collectAsState()
+        if (peers.isEmpty()) Text("还没有配对的设备。到「我的 → 多设备」里连接电视或另一台手机。", color = C.Dim, fontSize = 12.sp)
+        else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            peers.forEach { p -> PillButton((if (p.tv) "📺 " else "📱 ") + p.name) { handoffTo(p) } }
+        }
         if (Vlc.available) {
             SectionLabel("播放内核")
             ChipRow(listOf("Exo(推荐)", "VLC(兼容)"), if (engine.isVlc) 1 else 0) { if ((it == 1) != engine.isVlc) { playIndex(index.intValue, pos.longValue, forceVlcArg = it == 1) } }
@@ -254,18 +280,9 @@ private val PlayerActivity.self get() = this
                 }
             }
         }
-        SectionLabel("自动连播")
-        var auto by remember { mutableStateOf(Store.autoNext) }
-        ChipRow(listOf("开", "关"), if (auto) 0 else 1) { auto = it == 0; Store.autoNext = auto }
-        SectionLabel("播放记忆（每个视频记住看到哪）")
-        var resume by remember { mutableStateOf(Store.resumeEnabled) }
-        ChipRow(listOf("开", "关"), if (resume) 0 else 1) { resume = it == 0; Store.resumeEnabled = resume }
         SectionLabel("多码率画质")
         var mq by remember { mutableStateOf(Store.maxQuality) }
         ChipRow(listOf("最高画质", "按网速自适应"), if (mq) 0 else 1) { mq = it == 0; Store.maxQuality = mq; playIndex(index.intValue, pos.longValue) }
-        SectionLabel("去除 m3u8 插播广告（下一集/重开生效）")
-        var adf by remember { mutableStateOf(Store.hlsAdFilter) }
-        ChipRow(listOf("开", "关"), if (adf) 0 else 1) { adf = it == 0; Store.hlsAdFilter = adf }
         currentItem()?.let { item ->
             val key = skipKey(item)
             SectionLabel(if (PlayQueue.vod != null) "跳过片头片尾（本剧所有集通用）" else "跳过片头片尾（同系列文件通用）")
@@ -470,12 +487,16 @@ internal fun PlayerActivity.waitSpecThenCast(d: CastDevice) {
     var round by remember { mutableIntStateOf(0) }
     LaunchedEffect(round) {
         scanning = true
-        runCatching { Dlna.discover(ctx) { d -> runOnUiThread { if (devices.none { it.control == d.control }) devices += d } } }
+        kotlinx.coroutines.coroutineScope {
+            launch { runCatching { Dlna.discover(ctx) { d -> runOnUiThread { if (devices.none { it.control == d.control }) devices += d } } } }
+            // 5.8.0：Chromecast / Google TV（手机有谷歌服务时）
+            launch { runCatching { com.ggaag.filmbox.cast.GCast.discover(ctx) { d -> if (devices.none { it.control == d.control }) devices += d } } }
+        }
         scanning = false
     }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         PanelTitle("投屏到电视")
-        Text("手机和电视要连同一个 Wi-Fi，电视上打开「DLNA / 多屏互动 / 无线投屏」接收。在线视频会经手机中转：自动选最高画质、去掉插播广告，投屏期间别退出播放页。", color = C.Sub, fontSize = 12.sp)
+        Text("手机和电视要连同一个 Wi-Fi，电视上打开「DLNA / 多屏互动 / 无线投屏」接收；有谷歌服务的手机还能投 Chromecast / Google TV。在线视频会经手机中转：自动选最高画质、去掉插播广告；加载了外挂字幕会一起投过去。投屏期间别退出播放页。", color = C.Sub, fontSize = 12.sp)
         Spacer(Modifier.height(10.dp))
         var relay by remember { mutableStateOf(Store.castRelaySegments) }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.Card).clickable { relay = !relay; Store.castRelaySegments = relay }.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -500,7 +521,7 @@ internal fun PlayerActivity.waitSpecThenCast(d: CastDevice) {
         devices.forEach { d ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (castDevice.value?.control == d.control) C.Accent.copy(0.18f) else C.Card)
                 .clickable { onClose(); startCast(d) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Tv, null, tint = Color.White)
+                Icon(if (com.ggaag.filmbox.cast.GCast.isGcast(d)) Icons.Default.Cast else Icons.Default.Tv, null, tint = Color.White)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(d.name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -563,6 +584,7 @@ internal fun PlayerActivity.waitSpecThenCast(d: CastDevice) {
 @Composable fun PillButton(t: String, onClick: () -> Unit) = Text(t, color = Color.White, fontSize = 14.sp, modifier = Modifier.clip(RoundedCornerShape(50)).background(C.AccentBrush).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp))
 @Composable internal fun ToggleChip(t: String, on: Boolean, onChange: (Boolean) -> Unit) = Text(t, color = if (on) Color.White else Color.White.copy(0.8f), fontSize = 13.sp,
     modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) C.Accent else Color(0x22FFFFFF)).clickable { onChange(!on) }.padding(horizontal = 14.dp, vertical = 7.dp))
+@Composable fun ToggleChipPublic(t: String, on: Boolean, onChange: (Boolean) -> Unit) = ToggleChip(t, on, onChange)
 @Composable internal fun PanelTitle(t: String) { Text(t, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.height(14.dp)) }
 @Composable internal fun SectionLabel(t: String) { Spacer(Modifier.height(14.dp)); Text(t, color = C.Sub, fontSize = 13.sp); Spacer(Modifier.height(8.dp)) }
 @OptIn(ExperimentalLayoutApi::class)

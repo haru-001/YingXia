@@ -193,11 +193,8 @@ object LinkParse {
         }
         val q = if (bv.startsWith("av")) "aid=${bv.removePrefix("av")}" else "bvid=$bv"
         log("B 站：查 $q 第 $p P")
-        val text = Net.strictClient.newCall(Request.Builder().url("https://api.bilibili.com/x/web-interface/view?$q")
-            .header("User-Agent", Shorts.UA).header("Referer", Shorts.REFERER).build()).execute().use { it.body!!.string() }
-        val o = JSONObject(text)
-        if (o.optInt("code") != 0) throw RuntimeException(o.optString("message").ifBlank { "B 站返回 ${o.optInt("code")}" }.also { log("B 站失败：$it") })
-        val d = o.getJSONObject("data")
+        // view 接口常回 412，BiliView 会依次退到 wbi/view、手机端 view
+        val d = try { BiliView.view(q) } catch (e: Exception) { log("B 站失败：${e.message}"); throw e }
         val pages = d.optJSONArray("pages")
         val pg = pages?.optJSONObject((p - 1).coerceIn(0, (pages.length() - 1).coerceAtLeast(0)))
         val cid = pg?.optLong("cid")?.takeIf { it > 0 } ?: d.optLong("cid")

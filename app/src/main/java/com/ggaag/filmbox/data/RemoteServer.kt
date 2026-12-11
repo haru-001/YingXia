@@ -32,6 +32,13 @@ object RemoteServer {
     /** 手机要打开的地址；连不上局域网返回 null */
     fun url(): String? = LanServer.lanIp()?.let { "http://$it:$PORT/?k=$token" }
 
+    // 5.8.0 配对码：「多设备」页打开时生成，10 分钟内有效
+    @Volatile var pin = ""; private set
+    @Volatile private var pinUntil = 0L
+    fun newPin(): String { pin = (1000 + SecureRandom().nextInt(9000)).toString(); pinUntil = System.currentTimeMillis() + 10 * 60_000; return pin }
+    /** 配对成功时回调（界面刷新已配对列表） */
+    @Volatile var onPaired: ((DeviceLink.Peer) -> Unit)? = null
+
     @Synchronized fun start(ctx: Context) {
         app = ctx.applicationContext
         if (server != null) return
@@ -53,12 +60,24 @@ object RemoteServer {
         val (method, path) = line.split(' ').let { (it.getOrNull(0) ?: "") to (it.getOrNull(1) ?: "/") }
         var len = 0
         while (true) { val h = r.readLine() ?: break; if (h.isEmpty()) break; if (h.startsWith("Content-Length:", true)) len = h.substringAfter(':').trim().toIntOrNull() ?: 0 }
-        val body = if (method == "POST" && len in 1..65536) CharArray(len).let { c -> var n = 0; while (n < len) { val k = r.read(c, n, len - n); if (k < 0) break; n += k }; String(c, 0, n) } else ""
+        val body = if (method == "POST" && len in 1..4_000_000) CharArray(len).let { c -> var n = 0; while (n < len) { val k = r.read(c, n, len - n); if (k < 0) break; n += k }; String(c, 0, n) } else ""
         val q = parseQuery(path.substringAfter('?', "")) + parseQuery(body)
         val out = s.getOutputStream()
+        // 5.8.0：不用口令的两个接口——局域网发现、用配对码配对
+        when (path.substringBefore('?')) {
+            "/api/hello" -> return send(out, 200, "application/json", org.json.JSONObject().put("app", "filmbox").put("name", DeviceLink.deviceName())
+                .put("tv", com.ggaag.filmbox.BuildConfig.TV).put("v", com.ggaag.filmbox.BuildConfig.VERSION_NAME).toString())
+            "/api/pair" -> {
+                val ok = pin.isNotEmpty() && System.currentTimeMillis() < pinUntil && q["pin"] == pin
+                if (!ok) return send(out, 403, "text/plain", "配对码不对")
+                remember(q)
+                return send(out, 200, "application/json", org.json.JSONObject().put("key", token).put("name", DeviceLink.deviceName()).put("tv", com.ggaag.filmbox.BuildConfig.TV).toString())
+            }
+        }
         if (q["k"] != token) return send(out, 403, "text/plain", "口令不对，请重新扫描电视上的二维码")
         when (path.substringBefore('?')) {
-            "/" -> send(out, 200, "text/html", PAGE.replace("__K__", token))
+            "/" -> send(out, 200, "text/html", PAGE.replace("__K__", token).replace("__H__", DeviceLink.selfHost().orEmpty())
+                .replace("__N__", java.net.URLEncoder.encode(DeviceLink.deviceName(), "UTF-8")))
             "/api/search" -> { val wd = q["wd"].orEmpty().trim(); if (wd.isEmpty()) return send(out, 400, "text/plain", "空的"); PendingNav.route.value = Routes.search(wd)
                 app.startActivity(Intent(app, com.ggaag.filmbox.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); send(out, 200, "text/plain", "电视已开始搜索「$wd」") }
             "/api/play" -> {
@@ -75,8 +94,25 @@ object RemoteServer {
                 Store.upsertSource(Source(name.hashCode().toUInt().toString(16), name, api))
                 send(out, 200, "text/plain", "已添加片源「$name」")
             }
+            "/api/pair_ack" -> { remember(q); send(out, 200, "text/plain", "ok") }
+            "/api/handoff" -> {
+                val what = runCatching { DeviceLink.receiveHandoff(app, q["data"].orEmpty()) }.getOrElse { return send(out, 400, "text/plain", "接力失败：${it.message}") }
+                send(out, 200, "text/plain", "已在「${DeviceLink.deviceName()}」接着播放：$what")
+            }
+            "/api/config" -> {
+                val n = runCatching { DeviceLink.importConfig(q["data"].orEmpty()) }.getOrElse { return send(out, 400, "text/plain", "同步失败：${it.message}") }
+                send(out, 200, "text/plain", "已同步到「${DeviceLink.deviceName()}」" + if (n > 0) "，新增 $n 个片源" else "")
+            }
             else -> send(out, 404, "text/plain", "没有这个页面")
         }
+    }
+
+    /** 对方配对时报上来的自己的地址和口令：记下来，以后这边也能接力过去 */
+    private fun remember(q: Map<String, String>) {
+        val host = q["host"].orEmpty(); val key = q["key"].orEmpty()
+        if (host.isBlank() || key.isBlank()) return
+        val p = DeviceLink.Peer(q["name"].orEmpty().ifBlank { host }, host, key, q["tv"] == "true")
+        DeviceLink.save(p); onPaired?.invoke(p)
     }
 
     private fun parseQuery(q: String): Map<String, String> = q.split('&').mapNotNull { kv ->
@@ -101,6 +137,7 @@ button{width:100%;border:0;border-radius:24px;padding:12px;font-size:16px;color:
 <div class="c"><h2>搜索</h2><input id="wd" placeholder="片名，比如：繁花"><button onclick="go('search',{wd:wd.value})">在电视上搜索</button></div>
 <div class="c"><h2>推送播放</h2><input id="url" placeholder="视频地址（m3u8 / mp4 / 网页）"><input id="title" placeholder="标题（可不填）"><button onclick="go('play',{url:url.value,title:title.value})">在电视上播放</button></div>
 <div class="c"><h2>添加片源</h2><input id="nm" placeholder="名字"><input id="api" placeholder="CMS 接口地址"><button onclick="go('source',{name:nm.value,api:api.value})">添加到电视</button></div>
+<div class="c"><h2>手机装了影匣？</h2><a href="filmbox://pair?h=__H__&k=__K__&n=__N__"><button>用影匣 App 连接（进度接力、同步片源）</button></a></div>
 <div id="t"></div><script>
 function go(a,p){p.k='__K__';fetch('/api/'+a,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(p)}).then(r=>r.text()).then(m=>{var t=document.getElementById('t');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2500)})}
 </script></body></html>"""

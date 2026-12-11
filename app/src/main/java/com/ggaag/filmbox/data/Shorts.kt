@@ -171,7 +171,7 @@ object Shorts {
     /** 搜索结果补 cid 和宽高 */
     suspend fun fill(it: Item): Item = withContext(Dispatchers.IO) {
         if (it.cid > 0 && it.w > 0) return@withContext it
-        val d = http("https://api.bilibili.com/x/web-interface/view?bvid=${it.bvid}", cookie = true).getJSONObject("data")
+        val d = BiliView.view("bvid=${it.bvid}")  // 带 412 兜底
         fromArchive(d)?.let { f -> it.copy(cid = f.cid, w = f.w, h = f.h, face = it.face.ifBlank { f.face }) } ?: it
     }
 

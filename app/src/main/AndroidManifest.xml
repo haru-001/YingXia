@@ -45,6 +45,8 @@
         android:hardwareAccelerated="true"
         android:supportsRtl="true"
         tools:targetApi="34">
+        <!-- 5.8.0 Chromecast -->
+        <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME" android:value="com.ggaag.filmbox.cast.CastOptionsProvider" />
 
         <activity
             android:name=".MainActivity"
@@ -71,6 +73,13 @@
                 <data android:scheme="https" />
                 <data android:pathPattern=".*\\.m3u8" />
                 <data android:host="*" />
+            </intent-filter>
+            <!-- 5.8.0：扫电视上的二维码，网页里点「用影匣 App 连接」 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="filmbox" android:host="pair" />
             </intent-filter>
             <!-- 5.4.0：分享到影匣（B 站 / 抖音的分享文字） -->
             <intent-filter>

@@ -19,18 +19,27 @@ import org.json.JSONObject
 object Backup {
     private val PREFS = listOf("filmbox", "positions", "watched", "source_health", "danmaku")
     private val SKIP = setOf("dav_pass")
+    /** 5.8.0：只属于这台设备、不该跟着备份走的（配对的设备、迁移标记） */
+    private val LOCAL_ONLY = setOf("pair_peers", "lan_remote")
+
+    /** 已经不用的旧设置：儿童模式（5.3.0 删除）的 kids_*；迁移标记 */
+    fun obsolete(key: String) = key.startsWith("kids_") || key == "kids" || key.startsWith("mig_")
+
+    /** 导出 / 导入时要不要这一项 */
+    fun keep(key: String) = key !in SKIP && key !in LOCAL_ONLY && !obsolete(key)
     private const val FILE = "filmbox-backup.json"
 
     fun export(ctx: Context): String {
         Store.flushHistory()
-        val root = JSONObject().put("app", "filmbox").put("v", 1).put("time", System.currentTimeMillis())
+        // v2（5.8.0）：格式和 v1 一样，只是不再带旧的儿童模式设置和本机配对信息；旧版本导入 v2 不受影响
+        val root = JSONObject().put("app", "filmbox").put("v", 2).put("time", System.currentTimeMillis())
         val prefs = JSONObject()
         PREFS.forEach { name ->
             val sp = ctx.getSharedPreferences(name, Context.MODE_PRIVATE)
             if (sp.all.isEmpty()) return@forEach
             val o = JSONObject()
             sp.all.forEach { (k, v) ->
-                if (k in SKIP) return@forEach
+                if (!keep(k)) return@forEach
                 o.put(k, when (v) {
                     is Boolean -> JSONObject().put("t", "b").put("v", v)
                     is Int -> JSONObject().put("t", "i").put("v", v)
@@ -61,8 +70,8 @@ object Backup {
             val o = prefs.getJSONObject(name)
             val ed: SharedPreferences.Editor = ctx.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
             o.keys().forEach { k ->
-                if (k in SKIP) return@forEach
-                val e = o.getJSONObject(k)
+                if (!keep(k)) return@forEach   // 旧备份里的 kids_* 等不再导入
+                val e = o.optJSONObject(k) ?: return@forEach
                 when (e.optString("t")) {
                     "b" -> ed.putBoolean(k, e.getBoolean("v"))
                     "i" -> ed.putInt(k, e.getInt("v"))
@@ -77,6 +86,7 @@ object Backup {
         }
         Store.reload()
         SourceHealth.init(ctx)
+        runCatching { Shorts.initSources() }
         return n
     }
 
@@ -86,6 +96,25 @@ object Backup {
         return if (base.endsWith("/")) base + FILE else "$base/$FILE"
     }
     private fun Request.Builder.auth() = apply { if (Store.davUser.isNotBlank()) header("Authorization", Credentials.basic(Store.davUser, Store.davPass)) }
+
+    /**
+     * 5.8.0 WebDAV 傻瓜化：「测试并保存」——账号密码对不对、目录在不在，不在就自动建（MKCOL），
+     * 不用再先去网盘里手动建目录。返回给用户看的结果。
+     */
+    suspend fun davTest(): String = withContext(Dispatchers.IO) {
+        val base = Store.davUrl.trim().let { if (it.endsWith("/")) it else "$it/" }
+        require(base.startsWith("http")) { "目录地址要以 http 开头" }
+        val mk = Request.Builder().url(base).auth().method("MKCOL", null).build()
+        Net.strictClient.newCall(mk).execute().use { r ->
+            when (r.code) {
+                201 -> "连接成功，已在网盘里建好目录"
+                405, 301, 302 -> "连接成功"            // 405 = 目录已存在
+                401, 403 -> error("账号或密码不对（坚果云要用「第三方应用密码」，不是登录密码）")
+                409 -> error("上一级目录不存在，换个地址，比如 …/dav/影匣/")
+                else -> if (r.isSuccessful) "连接成功" else error("连不上：HTTP ${r.code}")
+            }
+        }
+    }
 
     suspend fun davUpload(ctx: Context) = withContext(Dispatchers.IO) {
         val body = export(ctx).toRequestBody("application/json".toMediaType())

@@ -27,6 +27,10 @@ object Store {
     fun init(ctx: Context) {
         appCtx = ctx.applicationContext
         sp = ctx.getSharedPreferences("filmbox", Context.MODE_PRIVATE)
+        // 5.8.0：清掉 5.3.0 去掉儿童模式后留下的 kids_* 设置（只做一次）
+        if (!sp.getBoolean("mig_580", false)) {
+            val ed = sp.edit(); sp.all.keys.filter { Backup.obsolete(it) }.forEach { ed.remove(it) }; ed.putBoolean("mig_580", true).apply()
+        }
         _sources.value = runCatching { Source.parseList(sp.getString("sources", "[]")!!) }.getOrDefault(emptyList())
         db = AppDb.get(ctx)
         migrateFromPrefs()
@@ -228,6 +232,26 @@ object Store {
     var castRelaySegments: Boolean
         get() = sp.getBoolean("cast_relay_seg", false)
         set(v) { sp.edit().putBoolean("cast_relay_seg", v).apply() }
+    /** 5.8.0：局域网互通（遥控、接力、同步设置）在 App 运行期间一直开着 */
+    var lanRemote: Boolean
+        get() = sp.getBoolean("lan_remote", true)
+        set(v) { sp.edit().putBoolean("lan_remote", v).apply() }
+    /** 5.8.0：后台定期给片源测速 / 挂掉的源自动沉到最后 */
+    var sourceHealthCheck: Boolean
+        get() = sp.getBoolean("src_health_check", true)
+        set(v) { sp.edit().putBoolean("src_health_check", v).apply() }
+    var sourceAutoSink: Boolean
+        get() = sp.getBoolean("src_auto_sink", true)
+        set(v) { sp.edit().putBoolean("src_auto_sink", v).apply() }
+    var sourceHealthLast: Long
+        get() = sp.getLong("src_health_last", 0)
+        set(v) { sp.edit().putLong("src_health_last", v).apply() }
+    /** 5.8.0：底部隐藏的标签（只能隐藏短视频、直播） */
+    val hiddenTabs: kotlinx.coroutines.flow.MutableStateFlow<Set<String>> by lazy { kotlinx.coroutines.flow.MutableStateFlow(sp.getStringSet("hidden_tabs", emptySet())!!.toSet()) }
+    fun setTabHidden(route: String, hide: Boolean) {
+        val n = if (hide) hiddenTabs.value + route else hiddenTabs.value - route
+        hiddenTabs.value = n; sp.edit().putStringSet("hidden_tabs", n).apply()
+    }
     /** 5.7.0：投屏时去广告（个别电视去广告后音画不同步，可以单独关掉） */
     var castAdFilter: Boolean
         get() = sp.getBoolean("cast_adfilter", true)

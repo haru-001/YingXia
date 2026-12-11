@@ -93,13 +93,16 @@ object Dlna {
         return resp
     }
 
-    suspend fun play(d: CastDevice, url: String, title: String) = withContext(Dispatchers.IO) {
+    suspend fun play(d: CastDevice, url: String, title: String, subUrl: String? = null) = withContext(Dispatchers.IO) {
         val mime = mimeOf(url)
         // 5.7.0：带上 DLNA 标记（OP=01 支持按字节拖动，FLAGS 表示流式播放）。没有这些，不少电视拖动进度时会从头重载，
         // 或者按「下载播放」处理，开头缓冲很久、拖动后声音画面对不上
         val flags = if (mime == "application/vnd.apple.mpegurl") "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01300000000000000000000000000000"
             else "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
-        val didl = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>${esc(title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:$mime:$flags">${esc(url)}</res></item></DIDL-Lite>"""
+        // 5.8.0：外挂字幕一起下发。三星认 sec:CaptionInfoEx，LG / 索尼 / 不少盒子认 text/srt 的 res，都带上
+        val sub = subUrl?.let { s -> """<sec:CaptionInfoEx sec:type="srt">${esc(s)}</sec:CaptionInfoEx><sec:CaptionInfo sec:type="srt">${esc(s)}</sec:CaptionInfo>""" }.orEmpty()
+        val subRes = subUrl?.let { s -> """<res protocolInfo="http-get:*:text/srt:*">${esc(s)}</res><res protocolInfo="http-get:*:smi/caption:*">${esc(s)}</res>""" }.orEmpty()
+        val didl = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:sec="http://www.sec.co.kr/"><item id="1" parentID="0" restricted="1"><dc:title>${esc(title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class>$sub<res protocolInfo="http-get:*:$mime:$flags">${esc(url)}</res>$subRes</item></DIDL-Lite>"""
         runCatching { soap(d, "Stop", "") }
         soap(d, "SetAVTransportURI", "<CurrentURI>${esc(url)}</CurrentURI><CurrentURIMetaData>${esc(didl)}</CurrentURIMetaData>")
         soap(d, "Play", "<Speed>1</Speed>")
@@ -180,6 +183,16 @@ object LanServer {
         val id = UUID.randomUUID().toString().take(8); files[id] = uri
         val ext = name.substringAfterLast('.', "mp4").take(5)
         return "http://$ip:$port/$token/$id/video.$ext"
+    }
+
+    // ---------------------------------------------------------------- 5.8.0 字幕文件（投屏下发）
+    private val texts = java.util.concurrent.ConcurrentHashMap<String, kotlin.Pair<ByteArray, String>>()
+    fun textUrl(ctx: Context, text: String, ext: String): String {
+        val (ip, port) = ensureServer(ctx)
+        val id = UUID.randomUUID().toString().take(8)
+        texts[id] = text.toByteArray() to (if (ext == "vtt") "text/vtt" else "application/x-subrip")
+        if (texts.size > 20) texts.keys.take(texts.size - 20).forEach { texts.remove(it) }
+        return "http://$ip:$port/$token/t/$id/sub.$ext"
     }
 
     // ---------------------------------------------------------------- 投屏中转（在线视频）
@@ -300,12 +313,18 @@ object LanServer {
             val sb = StringBuilder("HTTP/1.1 ${resp.code} ${resp.message.ifBlank { "OK" }}\r\n")
             for (h in listOf("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")) resp.header(h)?.let { sb.append("$h: $it\r\n") }
             if (resp.header("Accept-Ranges") == null && resp.header("Content-Length") != null) sb.append("Accept-Ranges: bytes\r\n")
+            sb.append("Access-Control-Allow-Origin: *\r\n")   // 5.8.0 Chromecast 的 HLS 要 CORS
+            capHeader?.let { sb.append(it) }
             sb.append("transferMode.dlna.org: Streaming\r\n")
             sb.append("Connection: close\r\n\r\n")
             out.write(sb.toString().toByteArray())
             if (!first.startsWith("HEAD")) resp.body?.byteStream()?.use { it.copyTo(out, 1 shl 16) }
         }
     }
+
+    /** 5.8.0：三星电视从视频响应头 CaptionInfo.sec 里取字幕地址 */
+    @Volatile var caption: String? = null
+    private val capHeader get() = caption?.let { "CaptionInfo.sec: $it\r\n" }
 
     private fun handle(sock: Socket) = sock.use { s ->
         runCatching {
@@ -316,6 +335,12 @@ object LanServer {
             val parts = (first.split(' ').getOrNull(1) ?: "").trim('/').split('/')
             val out = s.getOutputStream()
             if (parts.size >= 4 && parts[0] == token && (parts[1] == "h" || parts[1] == "p")) { serveRelay(parts[1], parts[2], parts[3], first, range, out); out.flush(); return@runCatching }
+            if (parts.size >= 3 && parts[0] == token && parts[1] == "t") {
+                val (b, mime) = texts[parts[2]] ?: run { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return@runCatching }
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: $mime; charset=utf-8\r\nContent-Length: ${b.size}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray())
+                if (!first.startsWith("HEAD")) out.write(b)
+                out.flush(); return@runCatching
+            }
             val uri = if (parts.size >= 2 && parts[0] == token) files[parts[1]] else null
             if (uri == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return@runCatching }
             val size = if (uri.scheme == "file" || uri.scheme == null) File(uri.path!!).length()
@@ -328,7 +353,7 @@ object LanServer {
             val len = end - start + 1
             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(parts.last().substringAfterLast('.')) ?: "video/mp4"
             val head = if (range != null) "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/$size\r\n" else "HTTP/1.1 200 OK\r\n"
-            out.write((head + "Content-Type: $mime\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\nConnection: close\r\n\r\n").toByteArray())
+            out.write((head + "Content-Type: $mime\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\nAccess-Control-Allow-Origin: *\r\n${capHeader ?: ""}Connection: close\r\n\r\n").toByteArray())
             if (first.startsWith("HEAD")) return@runCatching
             val input = if (uri.scheme == "file" || uri.scheme == null) File(uri.path!!).inputStream() else app.contentResolver.openInputStream(uri)!!
             input.use { inp ->

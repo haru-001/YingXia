@@ -46,7 +46,8 @@ class App : Application(), ImageLoaderFactory {
             }
         })
         // WorkManager 排期也放到首帧之后
-        h.post { com.ggaag.filmbox.data.FollowWorker.schedule(this); com.ggaag.filmbox.data.SyncWorker.schedule(this) }
+        h.post { com.ggaag.filmbox.data.FollowWorker.schedule(this); com.ggaag.filmbox.data.SyncWorker.schedule(this); com.ggaag.filmbox.data.HealthWorker.schedule(this)
+            com.ggaag.filmbox.data.DeviceLink.init(); if (Store.lanRemote) com.ggaag.filmbox.data.RemoteServer.start(this) }
     }
 
     private val lowRam by lazy { (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).let { it.isLowRamDevice || it.memoryClass <= 128 } }

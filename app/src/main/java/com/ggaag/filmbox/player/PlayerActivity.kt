@@ -97,6 +97,7 @@ import com.ggaag.filmbox.data.Stats
 
 import com.ggaag.filmbox.cast.CastDevice
 import com.ggaag.filmbox.cast.CastState
+import com.ggaag.filmbox.cast.Caster
 import com.ggaag.filmbox.cast.Dlna
 import com.ggaag.filmbox.cast.LanServer
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -277,6 +278,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        current = java.lang.ref.WeakReference(this)
         applyOrientation()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // 去广告提示：同一集只提示一次
@@ -363,37 +365,42 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     LanServer.urlFor(this, if (item.url.startsWith("/")) Uri.fromFile(java.io.File(item.url)) else Uri.parse(item.url), item.localName.ifBlank { item.title })
                 // 在线视频：m3u8 经手机中转（选最高画质 + 去广告）；需要请求头的直链整条转发
                 spec != null && (Regex("\\.m3u8(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(spec.uri) || spec.uri.contains("/m3u8", true)) ->
-                    LanServer.hlsUrl(this, spec.uri, spec.headers, Store.castRelaySegments, Store.castAdFilter)
-                spec != null && spec.headers.keys.any { !it.equals("User-Agent", true) } -> LanServer.proxyUrl(this, spec.uri, spec.headers)
+                    LanServer.hlsUrl(this, spec.uri, spec.headers, Store.castRelaySegments || com.ggaag.filmbox.cast.GCast.isGcast(d), Store.castAdFilter)
+                spec != null && (spec.headers.keys.any { !it.equals("User-Agent", true) }) -> LanServer.proxyUrl(this, spec.uri, spec.headers)
                 spec != null -> spec.uri
                 else -> { Toast.makeText(this, "地址还在解析，稍后再投", Toast.LENGTH_SHORT).show(); return }
             }
         } catch (e: Exception) { Toast.makeText(this, e.message ?: "投屏失败", Toast.LENGTH_SHORT).show(); return }
         val startAt = engine?.position ?: 0L
         engine?.pause()
+        // 5.8.0：外挂字幕跟着投过去（带上调过的偏移）
+        val subs = subCues.value.takeIf { it.isNotEmpty() }?.let { c ->
+            runCatching { com.ggaag.filmbox.cast.Caster.SubUrls(LanServer.textUrl(this, Subtitles.toSrt(c, subOffset.longValue), "srt"), LanServer.textUrl(this, Subtitles.toVtt(c, subOffset.longValue), "vtt")) }.getOrNull()
+        }
+        LanServer.caption = subs?.srt
         castDevice.value = d; castPlaying.value = true
         castJob?.cancel()
         castJob = lifecycleScope.launch {
             try {
-                Dlna.play(d, url, title.value)
-                Toast.makeText(this@PlayerActivity, "已投屏到 ${d.name}", Toast.LENGTH_SHORT).show()
+                Caster.play(this@PlayerActivity, d, url, title.value, startAt, subs, PlayQueue.isLive)
+                Toast.makeText(this@PlayerActivity, "已投屏到 ${d.name}" + if (subs != null) "（字幕一起投过去了）" else "", Toast.LENGTH_SHORT).show()
                 // 5.7.0：等电视真正开播（状态 PLAYING 且拿到时长）再跳到续播位置。原来固定等 2.5 秒就 seek，
                 // 电视还在缓冲开头时收到 seek，不少机型音频跳过去了、视频没跳，就是音画不同步
-                if (startAt > 5000) {
+                if (startAt > 5000 && !Caster.seeksOnLoad(d)) {
                     val until = System.currentTimeMillis() + 20_000
                     while (System.currentTimeMillis() < until) {
-                        val st = Dlna.state(d); val du = Dlna.position(d)?.second ?: 0
+                        val st = Caster.state(this@PlayerActivity, d); val du = Caster.position(this@PlayerActivity, d)?.second ?: 0
                         if ((st == CastState.PLAYING || st == CastState.UNKNOWN) && du > 0) break
                         delay(700)
                     }
-                    delay(800); runCatching { Dlna.seek(d, startAt) }
+                    delay(800); runCatching { Caster.seek(this@PlayerActivity, d, startAt) }
                 }
-                castVolume.value = Dlna.volume(d)
+                castVolume.value = Caster.volume(this@PlayerActivity, d)
                 var everPlaying = false; var lastPos = 0L; var tick = 0
                 while (true) {
-                    Dlna.position(d)?.let { (p, du) -> if (du > 0) { pos.longValue = p; dur.longValue = du; lastPos = p } }
+                    Caster.position(this@PlayerActivity, d)?.let { (p, du) -> if (du > 0) { pos.longValue = p; dur.longValue = du; lastPos = p } }
                     // 每 2 秒同步一次电视端状态：电视遥控器暂停/播放也能反映到手机上；播完自动投下一集
-                    if (tick++ % 2 == 0) when (Dlna.state(d)) {
+                    if (tick++ % 2 == 0) when (Caster.state(this@PlayerActivity, d)) {
                         CastState.PLAYING -> { everPlaying = true; castPlaying.value = true }
                         CastState.PAUSED -> castPlaying.value = false
                         CastState.STOPPED -> if (everPlaying) {
@@ -420,32 +427,58 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         val d = castDevice.value ?: return
         val p = pos.longValue
         castJob?.cancel(); castDevice.value = null
-        lifecycleScope.launch { Dlna.stop(d) }
+        lifecycleScope.launch { Caster.stop(this@PlayerActivity, d) }; LanServer.caption = null
         engine?.seekTo(p); engine?.play()
     }
     internal fun castToggle() {
         val d = castDevice.value ?: return
         val playNow = !castPlaying.value
         castPlaying.value = playNow
-        lifecycleScope.launch { runCatching { if (playNow) Dlna.resume(d) else Dlna.pause(d) } }
+        lifecycleScope.launch { runCatching { if (playNow) Caster.resume(this@PlayerActivity, d) else Caster.pause(this@PlayerActivity, d) } }
     }
+    /** 5.8.0 进度接力：把当前播放（集数、位置、线路）发给配对的设备，对方接着放，本机暂停 */
+    internal fun handoffTo(p: com.ggaag.filmbox.data.DeviceLink.Peer) {
+        val item = currentItem() ?: return
+        if (item.url.startsWith("vault://")) { Toast.makeText(this, "私密空间的视频不能接力", Toast.LENGTH_SHORT).show(); return }
+        val at = if (castDevice.value != null) pos.longValue else engine?.position ?: pos.longValue
+        val H = com.ggaag.filmbox.data.DeviceLink.Handoff
+        val payload = try {
+            val v = PlayQueue.vod
+            if (v != null && !PlayQueue.isLive) H.vod(v, PlayQueue.site, PlayQueue.line, PlayQueue.lineName, PlayQueue.items.map { it.title to it.online.ifBlank { it.url } }, index.intValue, at)
+            else {
+                val spec = currentSpec ?: run { Toast.makeText(this, "地址还在解析，稍后再试", Toast.LENGTH_SHORT).show(); return }
+                val u = when {
+                    spec.uri.startsWith("content://") || spec.uri.startsWith("file://") || spec.uri.startsWith("/") ->
+                        LanServer.urlFor(this, if (spec.uri.startsWith("/")) Uri.fromFile(java.io.File(spec.uri)) else Uri.parse(spec.uri), item.localName.ifBlank { item.title })
+                    else -> spec.uri
+                }
+                H.url(title.value, u, spec.headers, if (PlayQueue.isLive) 0 else at, PlayQueue.isLive)
+            }
+        } catch (e: Exception) { Toast.makeText(this, e.message ?: "接力失败", Toast.LENGTH_SHORT).show(); return }
+        lifecycleScope.launch {
+            runCatching { com.ggaag.filmbox.data.DeviceLink.sendHandoff(p, payload) }
+                .onSuccess { msg -> if (castDevice.value == null) engine?.pause(); saveProgress(); Toast.makeText(this@PlayerActivity, msg, Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(this@PlayerActivity, "接力失败：${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     internal val castVolume = mutableStateOf<Int?>(null)
     internal fun castVolumeBy(delta: Int) {
         val d = castDevice.value ?: return
         val v = ((castVolume.value ?: 20) + delta).coerceIn(0, 100); castVolume.value = v
         flash("电视音量 $v", 800)
-        lifecycleScope.launch { Dlna.setVolume(d, v) }
+        lifecycleScope.launch { Caster.setVolume(this@PlayerActivity, d, v) }
     }
     /** 5.7.0：音画校正。电视端原地重新 seek 一次，解码器会按新位置重新对齐音视频 */
     internal fun castResync() {
         val d = castDevice.value ?: return
         lifecycleScope.launch {
-            val p = Dlna.position(d)?.first ?: pos.longValue
-            runCatching { Dlna.seek(d, (p - 1000).coerceAtLeast(0)) }
+            val p = Caster.position(this@PlayerActivity, d)?.first ?: pos.longValue
+            runCatching { Caster.seek(this@PlayerActivity, d, (p - 1000).coerceAtLeast(0)) }
             flash("已校正音画", 900)
         }
     }
-    internal fun castSeek(ms: Long) { val d = castDevice.value ?: return; pos.longValue = ms; lifecycleScope.launch { runCatching { Dlna.seek(d, ms) } } }
+    internal fun castSeek(ms: Long) { val d = castDevice.value ?: return; pos.longValue = ms; lifecycleScope.launch { runCatching { Caster.seek(this@PlayerActivity, d, ms) } } }
 
     internal fun setBrightness(b: Float) { window.attributes = window.attributes.apply { screenBrightness = b }; Store.playerBrightness = b }
 
@@ -523,7 +556,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             } else {
                 // 直接地址：抖音 / B 站的 CDN 要带 Referer（5.4.0）
                 val host = runCatching { android.net.Uri.parse(it2.url).host }.getOrNull()
-                val hd = when { com.ggaag.filmbox.data.LinkParse.needsDyReferer(host) -> com.ggaag.filmbox.data.LinkParse.dyHeaders
+                val hd = pendingHeaders?.also { pendingHeaders = null } ?: when { com.ggaag.filmbox.data.LinkParse.needsDyReferer(host) -> com.ggaag.filmbox.data.LinkParse.dyHeaders
                     com.ggaag.filmbox.data.Shorts.needsReferer(host) -> com.ggaag.filmbox.data.Shorts.headers; else -> emptyMap() }
                 MediaSpec(it2.url, hd, it2.title)
             }
@@ -801,8 +834,10 @@ class PlayerActivity : ComponentActivity(), EngineListener {
 
     internal fun memKey(item: PlayQueue.Item): String = PlayQueue.vod?.let { "o|${it.siteKey}|${it.id}|${item.key.ifBlank { item.url }}" } ?: "l|${item.url}"
 
+    /** 5.8.0：被接力替换掉的旧播放页，不再写进度（PlayQueue 已经换成新内容了） */
+    @Volatile internal var detached = false
     internal fun saveProgress() {
-        if (PlayQueue.isLive) return
+        if (PlayQueue.isLive || detached) return
         val e = engine ?: return
         val item = currentItem() ?: return
         if (e.position <= 0 || currentSpec == null) return
@@ -1137,7 +1172,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     @OptIn(DelicateCoroutinesApi::class) override fun onDestroy() {
         HlsAdFilter.onFiltered = null; Thumbs.release()
         runCatching { unregisterReceiver(pipReceiver) }; stopBg(); if (PlaybackService.bridge === bridge) PlaybackService.bridge = null
-        castDevice.value?.let { d -> kotlinx.coroutines.GlobalScope.launch { Dlna.stop(d) } }; saveProgress(); engine?.release(); engine = null; renderer?.release(); super.onDestroy() }
+        castDevice.value?.let { d -> val app = applicationContext; kotlinx.coroutines.GlobalScope.launch { Caster.stop(app, d) } }; saveProgress(); engine?.release(); engine = null; renderer?.release(); super.onDestroy() }
 
     // ======================================================================== UI
     @SuppressLint("ClickableViewAccessibility")
@@ -1622,6 +1657,14 @@ class PlayerActivity : ComponentActivity(), EngineListener {
     }
 
     companion object {
+        /** 5.8.0：别的设备接力过来的直接地址要带的请求头（用一次就清掉） */
+        @Volatile var pendingHeaders: Map<String, String>? = null
+        @Volatile var current: java.lang.ref.WeakReference<PlayerActivity>? = null
+        /** 有播放页开着就先存进度再关掉（接力、遥控推送新内容前调用，主线程） */
+        fun closeCurrent() {
+            current?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }?.let { a -> a.saveProgress(); a.detached = true; a.finish() }
+            current = null
+        }
         fun fmt(ms: Long): String {
             val s = (ms / 1000).coerceAtLeast(0); val h = s / 3600; val m = s % 3600 / 60; val ss = s % 60
             return if (h > 0) "%d:%02d:%02d".format(h, m, ss) else "%02d:%02d".format(m, ss)

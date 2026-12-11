@@ -89,12 +89,12 @@ private fun hasVideoPermission(ctx: Context): Boolean {
 
 @Composable
 fun LocalScreen(nav: NavHostController) {
-    LocalVideos()
+    LocalVideos(nav)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocalVideos() {
+private fun LocalVideos(nav: NavHostController) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var granted by remember { mutableStateOf(hasVideoPermission(ctx)) }
@@ -223,6 +223,12 @@ private fun LocalVideos() {
                 }
                 AllFilesBanner(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             } else TopBar("本地视频") {
+                // 5.8.0：「下载」不再占底部标签，从这里进
+                val dl by com.ggaag.filmbox.download.Downloads.tasks.collectAsState()
+                val running = dl.count { it.status == com.ggaag.filmbox.download.DlStatus.RUNNING || it.status == com.ggaag.filmbox.download.DlStatus.WAITING }
+                if (!LocalIsTv.current) BadgedBox(badge = { if (running > 0) Badge(containerColor = C.Accent) { Text("$running") } }) {
+                    IconButton(onClick = { nav.navigate(com.ggaag.filmbox.Routes.DL) }) { Icon(Icons.Default.Download, "下载", tint = C.Text) }
+                }
                 if (byFolder && groups.size > 1) IconButton(onClick = {
                     collapsed = if (collapsed.size >= groups.size) emptySet() else groups.map { it.id }.toSet(); Store.localCollapsed = collapsed
                 }) { Icon(if (collapsed.size >= groups.size) Icons.Default.UnfoldMore else Icons.Default.UnfoldLess, "全部折叠/展开", tint = C.Text) }

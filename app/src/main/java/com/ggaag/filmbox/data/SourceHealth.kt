@@ -39,6 +39,22 @@ object SourceHealth {
     /** 连续失败 5 次以上视为「不稳定」 */
     fun unstable(key: String) = (mem[key]?.failStreak ?: 0) >= 5
 
+    fun stat(key: String): Stat? = mem[key]
+
+    /** 5.8.0：连续失败 3 次以上算「挂了」，片源列表里自动沉到最后 */
+    fun dead(key: String) = (mem[key]?.failStreak ?: 0) >= 3
+
+    /** 保持原有相对顺序，把挂了的挪到最后；没变化返回 null */
+    fun <T> sink(list: List<T>, key: (T) -> String, isDead: (String) -> Boolean = ::dead): List<T>? {
+        val (bad, good) = list.partition { isDead(key(it)) }
+        val out = good + bad
+        return if (out == list) null else out
+    }
+
+    /** 能用的源里最快的几个（平均耗时从小到大） */
+    fun fastest(keys: Collection<String>, n: Int = 3, stats: Map<String, Stat> = mem): List<Pair<String, Long>> =
+        keys.mapNotNull { k -> stats[k]?.takeIf { it.failStreak == 0 && it.n > 0 }?.let { k to it.ms.toLong() } }.sortedBy { it.second }.take(n)
+
     /** 0 好 1 一般 2 差 -1 没数据 */
     fun level(key: String): Int {
         val s = mem[key] ?: return -1

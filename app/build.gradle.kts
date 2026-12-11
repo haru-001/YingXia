@@ -19,8 +19,8 @@ android {
         // 版本号：本地编译就是下面两个值；GitHub Actions 编译时自动带上构建序号，每次编译都不一样、只增不减：
         //   versionName 5.6.0 → 5.6.<第几次构建>，versionCode 29 → 29 * 10000 + 构建序号
         // 每次发新功能版本就改这里（4.2.0/18 → 4.3.0/19 → …），之后 CI 的编译号自动接着往上走。
-        val baseCode = 30
-        val baseName = "5.7.0"
+        val baseCode = 31
+        val baseName = "5.8.0"
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         versionCode = if (run != null) baseCode * 10000 + run else baseCode
         versionName = if (run != null) baseName.substringBeforeLast('.') + "." + run else baseName
@@ -110,6 +110,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.palette:palette-ktx:1.0.0")       // 详情页按海报取色（5.0.0）
     implementation("com.google.zxing:core:3.5.3")               // 电视端扫码遥控的二维码（5.0.0）
+    implementation("com.google.android.gms:play-services-cast-framework:21.5.0")  // 5.8.0 Chromecast 投屏（没有谷歌服务的手机自动不显示）
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     implementation("org.videolan.android:libvlc-all:3.7.2")  // 3.7.3 起要求 compileSdk 37，3.7.4+ 要 36
     implementation("androidx.biometric:biometric:1.1.0")

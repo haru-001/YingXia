@@ -111,7 +111,7 @@ fun UpdateSettings(extra: @Composable () -> Unit = {}) {
     var auto by remember { mutableStateOf(Store.updateAuto) }
     var checking by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
-    Text("关于与更新", color = C.Sub, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp))
+    SettingHeader("关于与更新")
     Column(Modifier.padding(horizontal = 16.dp)) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(C.Card)) {
             val up = rememberUpdateChecker()

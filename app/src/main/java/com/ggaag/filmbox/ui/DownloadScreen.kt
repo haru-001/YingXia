@@ -111,7 +111,7 @@ fun DownloadScreen(nav: NavHostController) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        TopBar("下载") {
+        TopBar("下载", onBack = if (LocalIsTv.current) null else ({ nav.popBackStack() })) {
             val active = tasks.any { it.status == DlStatus.RUNNING || it.status == DlStatus.WAITING }
             if (groups.size > 1) IconButton(onClick = {
                 collapsed = if (collapsed.containsAll(groups.map { it.first().group })) emptySet() else groups.map { it.first().group }.toSet(); Store.dlCollapsed = collapsed

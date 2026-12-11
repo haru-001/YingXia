@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.ggaag.filmbox.data.RemoteServer
+import com.ggaag.filmbox.data.DeviceLink
+import androidx.compose.foundation.clickable
+import kotlinx.coroutines.launch
 import com.ggaag.filmbox.data.Stats
 import java.time.format.TextStyle
 import java.util.Locale
@@ -102,23 +105,111 @@ fun StatsScreen(nav: NavHostController) {
 @Composable
 fun RemoteScreen(nav: NavHostController) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { RemoteServer.start(ctx) }
     val url = remember { RemoteServer.url() }
     val qr = remember(url) { url?.let { qrBitmap(it, 560) } }
+    // 5.8.0：多设备——配对码、已连接设备、找设备、同步设置
+    val pin = remember { RemoteServer.newPin() }
+    val peers by DeviceLink.peers.collectAsState()
+    var found by remember { mutableStateOf<List<DeviceLink.Found>?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var pinFor by remember { mutableStateOf<DeviceLink.Found?>(null) }
+    var pushTo by remember { mutableStateOf<DeviceLink.Peer?>(null) }
+    DisposableEffect(Unit) {
+        RemoteServer.onPaired = { p -> android.os.Handler(android.os.Looper.getMainLooper()).post { Toast.makeText(ctx, "已和「${p.name}」配对", Toast.LENGTH_SHORT).show() } }
+        onDispose { RemoteServer.onPaired = null }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        TopBar("手机扫码遥控", onBack = { nav.popBackStack() })
+        TopBar("多设备", onBack = { nav.popBackStack() })
         if (url == null || qr == null) { Empty("没连上局域网（Wi-Fi 或有线），连上后再打开这一页"); return@Column }
         Spacer(Modifier.height(8.dp))
-        Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) { Image(qr, null, Modifier.size(240.dp)) }
-        Spacer(Modifier.height(14.dp))
-        Text("用手机扫一扫（和这台设备连同一个 Wi-Fi）", color = C.Text, fontSize = 15.sp)
-        Text(url, color = C.Sub, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-        Spacer(Modifier.height(18.dp))
-        Column(Modifier.padding(horizontal = 24.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(16.dp)) {
-            Text("手机上可以：", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Text("• 打字搜索，电视直接跳到结果\n• 推送视频地址到电视播放\n• 添加片源（CMS 接口）", color = C.Sub, fontSize = 13.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 6.dp))
-            Text("App 运行期间一直可用；地址里带口令，别人猜不到。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+        Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(14.dp)) { Image(qr, null, Modifier.size(220.dp)) }
+        Spacer(Modifier.height(12.dp))
+        Text("本机「${DeviceLink.deviceName()}」 配对码", color = C.Sub, fontSize = 13.sp)
+        Text(pin, color = C.Accent, fontSize = 34.sp, fontWeight = FontWeight.Black, letterSpacing = 8.sp)
+        Text("另一台设备打开这一页点「找设备」，输入这 4 位数；或用手机相机扫上面的码", color = C.Dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 24.dp))
+        Spacer(Modifier.height(16.dp))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("已连接的设备", color = C.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    if (scanning) return@TextButton
+                    scanning = true
+                    scope.launch { found = runCatching { DeviceLink.scan() }.getOrDefault(emptyList()); scanning = false }
+                }) { Text(if (scanning) "正在找…" else "找设备", color = C.Accent) }
+            }
+            if (peers.isEmpty()) Text("还没有。连好后，播放时点「更多 → 到其他设备接着看」就能接力。", color = C.Sub, fontSize = 12.sp)
+            peers.forEach { p ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (p.tv) Icons.Default.Tv else Icons.Default.PhoneAndroid, null, tint = C.Accent)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) { Text(p.name, color = C.Text, fontSize = 14.sp); Text(p.host, color = C.Dim, fontSize = 11.sp) }
+                    TextButton(onClick = { pushTo = p }) { Text("同步设置", color = C.Accent, fontSize = 13.sp) }
+                    IconButton(onClick = { DeviceLink.remove(p) }) { Icon(Icons.Default.Close, "删除", tint = C.Sub) }
+                }
+            }
+            found?.let { list ->
+                Spacer(Modifier.height(6.dp))
+                Text(if (list.isEmpty()) "没找到。确认两台设备连同一个 Wi-Fi，并且对方开着影匣。" else "找到 ${list.size} 台，点一下输入对方的配对码：", color = C.Sub, fontSize = 12.sp)
+                list.forEach { f ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { pinFor = f }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (f.tv) Icons.Default.Tv else Icons.Default.PhoneAndroid, null, tint = C.Sub); Spacer(Modifier.width(10.dp))
+                        Text(f.name, color = C.Text, fontSize = 14.sp, modifier = Modifier.weight(1f)); Text(f.host, color = C.Dim, fontSize = 11.sp)
+                    }
+                }
+            }
         }
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.padding(horizontal = 24.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(16.dp)) {
+            Text("能做什么：", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("• 进度接力：手机看一半，电视从同一位置接着放（反过来也行）\n• 同步设置：片源、解析接口、去广告规则、短视频源一键发过去\n• 浏览器遥控：手机扫码后打字搜索、推送视频、加片源",
+                color = C.Sub, fontSize = 13.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 6.dp))
+            Text("App 运行期间一直可用；地址里带口令，同一 Wi-Fi 的别人连不上。", color = C.Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+    pinFor?.let { f ->
+        var code by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!busy) pinFor = null }, containerColor = C.Surface, title = { Text("连接「${f.name}」", color = C.Text) },
+            text = { Column {
+                Text("输入对方「多设备」页上显示的 4 位配对码", color = C.Sub, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(code, { code = it.filter(Char::isDigit).take(4) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), colors = pwdFieldColors())
+            } },
+            confirmButton = { TextButton(enabled = code.length == 4 && !busy, onClick = {
+                busy = true
+                scope.launch {
+                    runCatching { DeviceLink.pairWithPin(f, code) }
+                        .onSuccess { Toast.makeText(ctx, "已连接「${it.name}」", Toast.LENGTH_SHORT).show(); pinFor = null; found = found?.filter { x -> x.host != f.host } }
+                        .onFailure { Toast.makeText(ctx, it.message ?: "连接失败", Toast.LENGTH_LONG).show() }
+                    busy = false
+                }
+            }) { Text(if (busy) "连接中…" else "连接", color = C.Accent) } },
+            dismissButton = { TextButton(onClick = { pinFor = null }) { Text("取消", color = C.Sub) } })
+    }
+    pushTo?.let { p ->
+        var secrets by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { if (!busy) pushTo = null }, containerColor = C.Surface, title = { Text("同步设置到「${p.name}」", color = C.Text) },
+            text = { Column {
+                Text("会发过去：片源（按接口地址合并，不会重复）、解析接口、去广告规则、短视频源。", color = C.Sub, fontSize = 13.sp)
+                Row(Modifier.fillMaxWidth().clickable { secrets = !secrets }.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(secrets, { secrets = it }, colors = CheckboxDefaults.colors(checkedColor = C.Accent))
+                    Text("同时带上 WebDAV 账号和抖音解析服务器（含密钥，只在局域网里传）", color = C.Text, fontSize = 13.sp)
+                }
+            } },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    runCatching { DeviceLink.pushConfig(p, secrets) }
+                        .onSuccess { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); pushTo = null }
+                        .onFailure { Toast.makeText(ctx, it.message ?: "同步失败", Toast.LENGTH_LONG).show() }
+                    busy = false
+                }
+            }) { Text(if (busy) "发送中…" else "发送", color = C.Accent) } },
+            dismissButton = { TextButton(onClick = { pushTo = null }) { Text("取消", color = C.Sub) } })
     }
 }
 

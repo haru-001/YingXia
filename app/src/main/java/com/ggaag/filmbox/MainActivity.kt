@@ -44,6 +44,8 @@ import com.ggaag.filmbox.player.PlayerActivity
 import com.ggaag.filmbox.ui.*
 import android.net.Uri
 import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,6 +75,17 @@ class MainActivity : FragmentActivity() {
         }
         if (i?.action != Intent.ACTION_VIEW) return
         val uri = i.data ?: return
+        // 5.8.0：filmbox://pair?h=ip:port&k=口令&n=设备名
+        if (uri.scheme == "filmbox" && uri.host == "pair") {
+            val h = uri.getQueryParameter("h").orEmpty(); val k = uri.getQueryParameter("k").orEmpty()
+            if (h.isBlank() || k.isBlank()) { Toast.makeText(this, "配对链接不完整", Toast.LENGTH_SHORT).show(); return }
+            lifecycleScope.launch {
+                runCatching { com.ggaag.filmbox.data.DeviceLink.pairWithLink(h, k, uri.getQueryParameter("n").orEmpty()) }
+                    .onSuccess { Toast.makeText(this@MainActivity, "已连接「${it.name}」，播放时点「更多 → 到其他设备接着看」", Toast.LENGTH_LONG).show(); PendingNav.route.value = Routes.REMOTE }
+                    .onFailure { Toast.makeText(this@MainActivity, "连接失败：${it.message}", Toast.LENGTH_LONG).show() }
+            }
+            return
+        }
         if ((uri.scheme == "http" || uri.scheme == "https") && LinkInbox.offer(uri.toString(), auto = true)) return
         val name = uri.lastPathSegment?.substringAfterLast('/') ?: "视频"
         PlayQueue.local(listOf(PlayQueue.Item(name, uri.toString(), uri.scheme == "http" || uri.scheme == "https", name)), 0)
@@ -93,20 +106,23 @@ object Routes {
 }
 
 private data class Tab(val route: String, val label: String, val on: ImageVector, val off: ImageVector)
-private val tabs = listOf(
+// 5.8.0：底部从 6 个标签减到 5 个——「下载」并进「本地」（本地页右上角进下载）；短视频、直播可在 设置→外观 里隐藏
+private val allTabs = listOf(
     Tab(Routes.HOME, "首页", Icons.Filled.Home, Icons.Outlined.Home),
     Tab(Routes.SHORTS, "短视频", Icons.Filled.SmartDisplay, Icons.Outlined.SmartDisplay),
     Tab(Routes.LIVE, "直播", Icons.Filled.LiveTv, Icons.Outlined.LiveTv),
     Tab(Routes.LOCAL, "本地", Icons.Filled.VideoLibrary, Icons.Outlined.VideoLibrary),
-    Tab(Routes.DL, "下载", Icons.Filled.Download, Icons.Outlined.Download),
     Tab(Routes.MINE, "我的", Icons.Filled.Person, Icons.Outlined.Person),
 )
+private fun tabsOf(hidden: Set<String>) = allTabs.filter { it.route !in hidden }
 
 @Composable
 fun AppRoot() {
     val nav = rememberNavController()
     val back by nav.currentBackStackEntryAsState()
     val route = back?.destination?.route
+    val hidden by com.ggaag.filmbox.data.Store.hiddenTabs.collectAsState()
+    val tabs = tabsOf(hidden)
     val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { if (Build.VERSION.SDK_INT >= 33) notif.launch(Manifest.permission.POST_NOTIFICATIONS) }
     val pendingRoute by PendingNav.route.collectAsState()
@@ -130,12 +146,12 @@ fun AppRoot() {
     Scaffold(
         containerColor = C.Bg,
         contentWindowInsets = WindowInsets(0),
-        bottomBar = { if (!tv && tabs.any { it.route == route }) BottomBar(nav, route) },
+        bottomBar = { if (!tv && tabs.any { it.route == route }) BottomBar(nav, route, hidden) },
     ) { pad ->
       Row(Modifier.padding(pad).fillMaxSize()) {
         if (tv && route in tvRailRoutes) TvRail(nav, route)
         // 页面切换：标签页之间只淡入淡出；进入详情等二级页从右侧轻推入，返回时反向
-        val isTab = { r: String? -> tabs.any { it.route == r } }
+        val isTab = { r: String? -> allTabs.any { it.route == r } }
         // 5.0.0：海报飞入详情页（共享元素）。电视和低内存机器不开
         val lowRam = remember { (ctx0.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).let { it.isLowRamDevice || it.memoryClass <= 128 } }
         com.ggaag.filmbox.ui.SharedHost(enabled = !tv && !lowRam, modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -176,7 +192,8 @@ fun AppRoot() {
 }
 
 @Composable
-private fun BottomBar(nav: NavHostController, route: String?) {
+private fun BottomBar(nav: NavHostController, route: String?, hidden: Set<String>) {
+    val tabs = tabsOf(hidden)
     Column(Modifier.fillMaxWidth().background(C.Surface)) {
       Box(Modifier.fillMaxWidth().height(0.5.dp).background(C.CardHi))
       Row(Modifier.fillMaxWidth().navigationBarsPadding().height(60.dp), verticalAlignment = Alignment.CenterVertically) {
