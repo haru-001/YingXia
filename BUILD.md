@@ -65,6 +65,31 @@
 - 设置「严格校验 HTTPS 证书」（默认关）：片源/播放/下载/封面跟随它；更新、安装包、WebDAV、豆瓣始终严格。封面客户端重启后生效。
 - 体积：arm64 27,132,420 字节、armv7 24,284,143 字节（比 3.1 各多约 3.5KB）。
 
+## 5.7.0（versionCode 30；CI 编译为 5.7.<构建序号>）：修投屏音画不同步，投屏功能补全
+
+改了 `player/HlsAdFilter.kt`、`cast/Dlna.kt`、`player/PlayerActivity.kt`、`player/PlayerPanels.kt`、`data/Store.kt`，单测加在 `HlsAdFilterTest`。没有删除文件。
+
+音画不同步的原因（都在代码里，按影响从大到小）：
+1. 去广告时，「目录少数派」和「广告标记」两种识别会从列表中间直接删切片，但删除处没补 `#EXT-X-DISCONTINUITY`。时间戳在这里跳变，电视解码器按旧时间轴往下算，就会音画错位，而且越播差得越多。
+   - 现在删除处都会补上这个标记，连续重复的仍由 normalize 合并。
+2. 续播时固定等 2.5 秒就 seek，电视往往还在缓冲开头，有的机型音频跳过去了、视频没跳。
+   - 现在先等电视进入 PLAYING 并拿到时长再 seek，最多等 20 秒。
+3. 主列表扁平化时只给电视视频子列表。音频单独成轨（`EXT-X-MEDIA TYPE=AUDIO`）的片源，电视会没声音或拿错音轨。
+   - 现在遇到这种片源，会保留精简主列表：只留最高画质这一路和它用到的音轨。子列表也经手机转发，同样去广告（`HlsAdFilter.bestVariant`）。
+4. DIDL 没带 DLNA 标记，不少电视拖动时从头重载，或者按下载方式播放。
+   - 现在 mp4 等直链带 `DLNA.ORG_OP=01` 和流式 FLAGS，本地文件服务和中转都回 `contentFeatures` / `transferMode` 头，mime 也补全了 flv、webm、ts、avi、mov。
+
+投屏功能补全：
+- 「音画校正」按钮：电视在原地重新 seek 一次，让音视频重新对齐，个别电视仍不同步时点一下。
+- 「投屏时去广告」开关（prefs `cast_adfilter`，默认开）：只影响投屏，手机端去广告不受影响；个别电视处理不好不连续标记，可以关掉试试。
+- 每 2 秒同步一次电视端状态：用电视遥控器暂停或播放，手机上会跟着变。
+- 播完自动投下一集：跟随「自动连播」设置，电视停在片尾 20 秒以内才会触发。
+- 电视音量：设备支持 RenderingControl 时，投屏页显示音量加减，手机音量键也改为调电视音量。
+- 媒体键「下一集」投屏中会直接投下一集；媒体键播放、暂停投屏中也控制电视。
+
+测试：新增 3 个用例（目录少数派删除处补 DISCONTINUITY、CUE-OUT 删除处补 DISCONTINUITY、主列表保留独立音轨）。
+未真机测：电视型号差异大，实际效果以真机为准。
+
 ## 5.6.0（versionCode 29；CI 编译为 5.6.<构建序号>）：解析记录，没配置解析服务器时给出提示
 
 新增 `data/LinkHistory.kt`、`app/src/test/.../data/LinkHistoryTest.kt`；改了 `ui/LinkOpen.kt`、`ui/MineScreens.kt`、`data/Store.kt`、`data/LinkParse.kt`。没有删除文件。

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -95,6 +96,7 @@ import com.ggaag.filmbox.data.Store
 import com.ggaag.filmbox.data.Stats
 
 import com.ggaag.filmbox.cast.CastDevice
+import com.ggaag.filmbox.cast.CastState
 import com.ggaag.filmbox.cast.Dlna
 import com.ggaag.filmbox.cast.LanServer
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -361,7 +363,7 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                     LanServer.urlFor(this, if (item.url.startsWith("/")) Uri.fromFile(java.io.File(item.url)) else Uri.parse(item.url), item.localName.ifBlank { item.title })
                 // 在线视频：m3u8 经手机中转（选最高画质 + 去广告）；需要请求头的直链整条转发
                 spec != null && (Regex("\\.m3u8(\\?|$|#)", RegexOption.IGNORE_CASE).containsMatchIn(spec.uri) || spec.uri.contains("/m3u8", true)) ->
-                    LanServer.hlsUrl(this, spec.uri, spec.headers, Store.castRelaySegments)
+                    LanServer.hlsUrl(this, spec.uri, spec.headers, Store.castRelaySegments, Store.castAdFilter)
                 spec != null && spec.headers.keys.any { !it.equals("User-Agent", true) } -> LanServer.proxyUrl(this, spec.uri, spec.headers)
                 spec != null -> spec.uri
                 else -> { Toast.makeText(this, "地址还在解析，稍后再投", Toast.LENGTH_SHORT).show(); return }
@@ -375,9 +377,36 @@ class PlayerActivity : ComponentActivity(), EngineListener {
             try {
                 Dlna.play(d, url, title.value)
                 Toast.makeText(this@PlayerActivity, "已投屏到 ${d.name}", Toast.LENGTH_SHORT).show()
-                if (startAt > 5000) { delay(2500); runCatching { Dlna.seek(d, startAt) } }
+                // 5.7.0：等电视真正开播（状态 PLAYING 且拿到时长）再跳到续播位置。原来固定等 2.5 秒就 seek，
+                // 电视还在缓冲开头时收到 seek，不少机型音频跳过去了、视频没跳，就是音画不同步
+                if (startAt > 5000) {
+                    val until = System.currentTimeMillis() + 20_000
+                    while (System.currentTimeMillis() < until) {
+                        val st = Dlna.state(d); val du = Dlna.position(d)?.second ?: 0
+                        if ((st == CastState.PLAYING || st == CastState.UNKNOWN) && du > 0) break
+                        delay(700)
+                    }
+                    delay(800); runCatching { Dlna.seek(d, startAt) }
+                }
+                castVolume.value = Dlna.volume(d)
+                var everPlaying = false; var lastPos = 0L; var tick = 0
                 while (true) {
-                    Dlna.position(d)?.let { (p, du) -> if (du > 0) { pos.longValue = p; dur.longValue = du } }
+                    Dlna.position(d)?.let { (p, du) -> if (du > 0) { pos.longValue = p; dur.longValue = du; lastPos = p } }
+                    // 每 2 秒同步一次电视端状态：电视遥控器暂停/播放也能反映到手机上；播完自动投下一集
+                    if (tick++ % 2 == 0) when (Dlna.state(d)) {
+                        CastState.PLAYING -> { everPlaying = true; castPlaying.value = true }
+                        CastState.PAUSED -> castPlaying.value = false
+                        CastState.STOPPED -> if (everPlaying) {
+                            val total = dur.longValue
+                            val ended = total > 0 && lastPos > total - 20_000
+                            if (ended && Store.autoNext && index.intValue < PlayQueue.items.size - 1) {
+                                Toast.makeText(this@PlayerActivity, "播完了，投下一集", Toast.LENGTH_SHORT).show()
+                                playIndex(index.intValue + 1, 0); delay(600); waitSpecThenCast(d); return@launch
+                            }
+                            castPlaying.value = false; everPlaying = false
+                        }
+                        else -> {}
+                    }
                     delay(1000)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
@@ -399,6 +428,22 @@ class PlayerActivity : ComponentActivity(), EngineListener {
         val playNow = !castPlaying.value
         castPlaying.value = playNow
         lifecycleScope.launch { runCatching { if (playNow) Dlna.resume(d) else Dlna.pause(d) } }
+    }
+    internal val castVolume = mutableStateOf<Int?>(null)
+    internal fun castVolumeBy(delta: Int) {
+        val d = castDevice.value ?: return
+        val v = ((castVolume.value ?: 20) + delta).coerceIn(0, 100); castVolume.value = v
+        flash("电视音量 $v", 800)
+        lifecycleScope.launch { Dlna.setVolume(d, v) }
+    }
+    /** 5.7.0：音画校正。电视端原地重新 seek 一次，解码器会按新位置重新对齐音视频 */
+    internal fun castResync() {
+        val d = castDevice.value ?: return
+        lifecycleScope.launch {
+            val p = Dlna.position(d)?.first ?: pos.longValue
+            runCatching { Dlna.seek(d, (p - 1000).coerceAtLeast(0)) }
+            flash("已校正音画", 900)
+        }
     }
     internal fun castSeek(ms: Long) { val d = castDevice.value ?: return; pos.longValue = ms; lifecycleScope.launch { runCatching { Dlna.seek(d, ms) } } }
 
@@ -1027,14 +1072,19 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_MENU -> keyMode.value = true
             }
+            // 5.7.0：投屏时音量键调电视音量
+            if (castDevice.value != null && castVolume.value != null) when (code) {
+                KeyEvent.KEYCODE_VOLUME_UP -> { castVolumeBy(5); return true }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> { castVolumeBy(-5); return true }
+            }
             // 媒体键任何时候都生效
             when (code) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> { togglePlay(); return true }
-                KeyEvent.KEYCODE_MEDIA_PLAY -> { engine?.play(); return true }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> { engine?.pause(); return true }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> { if (castDevice.value != null) { if (!castPlaying.value) castToggle() } else engine?.play(); return true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { if (castDevice.value != null) { if (castPlaying.value) castToggle() } else engine?.pause(); return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(30); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-30); return true }
-                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (PlayQueue.isLive) liveSwitch(index.intValue + 1) else if (index.intValue < PlayQueue.items.size - 1) playIndex(index.intValue + 1, 0); return true }
+                KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (PlayQueue.isLive) liveSwitch(index.intValue + 1) else if (index.intValue < PlayQueue.items.size - 1) { playIndex(index.intValue + 1, 0); castDevice.value?.let { d -> lifecycleScope.launch { delay(600); waitSpecThenCast(d) } } }; return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_CHANNEL_UP -> { if (PlayQueue.isLive) liveSwitch(index.intValue - 1) else if (index.intValue > 0) playIndex(index.intValue - 1, 0); return true }
             }
             val idle = !showControlsS.value && panelS.value.isEmpty() && castDevice.value == null
@@ -1529,9 +1579,18 @@ class PlayerActivity : ComponentActivity(), EngineListener {
                         }
                         IconButton(onClick = { castSeek(pos.longValue + 30_000) }) { Icon(Icons.Default.Forward30, null, tint = Color.White) }
                     }
+                    castVolume.value?.let { v ->
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(max = 360.dp)) {
+                            IconButton(onClick = { castVolumeBy(-5) }) { Icon(Icons.AutoMirrored.Filled.VolumeDown, "音量-", tint = Color.White) }
+                            Text("电视音量 $v", color = C.Sub, fontSize = 12.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            IconButton(onClick = { castVolumeBy(5) }) { Icon(Icons.AutoMirrored.Filled.VolumeUp, "音量+", tint = Color.White) }
+                        }
+                    }
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PillButton("换设备") { panel = "cast" }
+                        PillButton("音画校正") { castResync() }
                         if (index.intValue < PlayQueue.items.size - 1) PillButton("下一集") { playIndex(index.intValue + 1, 0); lifecycleScope.launch { delay(600); waitSpecThenCast(d) } }
                         PillButton("退出投屏") { stopCast() }
                     }

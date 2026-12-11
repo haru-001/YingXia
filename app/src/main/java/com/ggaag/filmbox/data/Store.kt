@@ -228,6 +228,10 @@ object Store {
     var castRelaySegments: Boolean
         get() = sp.getBoolean("cast_relay_seg", false)
         set(v) { sp.edit().putBoolean("cast_relay_seg", v).apply() }
+    /** 5.7.0：投屏时去广告（个别电视去广告后音画不同步，可以单独关掉） */
+    var castAdFilter: Boolean
+        get() = sp.getBoolean("cast_adfilter", true)
+        set(v) { sp.edit().putBoolean("cast_adfilter", v).apply() }
     /** 多码率时直接用最高画质（关掉则按网速自适应） */
     var maxQuality: Boolean
         get() = sp.getBoolean("max_quality", true)

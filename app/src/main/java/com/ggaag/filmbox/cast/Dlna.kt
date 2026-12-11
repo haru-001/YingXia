@@ -22,7 +22,10 @@ import java.util.UUID
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.concurrent.thread
 
-data class CastDevice(val name: String, val model: String, val control: String, val location: String)
+data class CastDevice(val name: String, val model: String, val control: String, val location: String, val render: String = "")
+
+/** 电视端播放状态：PLAYING / PAUSED_PLAYBACK / STOPPED / TRANSITIONING / NO_MEDIA_PRESENT */
+enum class CastState { PLAYING, PAUSED, STOPPED, LOADING, UNKNOWN }
 
 /** DLNA / UPnP 投屏（电视、盒子、投影仪自带的“多屏互动 / DLNA / 投屏”接收端都支持） */
 object Dlna {
@@ -59,27 +62,30 @@ object Dlna {
         conn.connectTimeout = 3000; conn.readTimeout = 3000
         val doc = conn.inputStream.use { DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false }.newDocumentBuilder().parse(it) }
         val services = doc.getElementsByTagName("service")
+        val base = doc.getElementsByTagName("URLBase").item(0)?.textContent?.trim()?.takeIf { it.isNotEmpty() } ?: location
+        var avt: String? = null; var rc = ""
         for (i in 0 until services.length) {
             val s = services.item(i) as Element
             val type = s.getElementsByTagName("serviceType").item(0)?.textContent?.trim() ?: continue
-            if (!type.startsWith("urn:schemas-upnp-org:service:AVTransport")) continue
             val ctrl = s.getElementsByTagName("controlURL").item(0)?.textContent?.trim() ?: continue
-            val base = doc.getElementsByTagName("URLBase").item(0)?.textContent?.trim()?.takeIf { it.isNotEmpty() } ?: location
-            val name = doc.getElementsByTagName("friendlyName").item(0)?.textContent?.trim() ?: "未知设备"
-            val model = doc.getElementsByTagName("modelName").item(0)?.textContent?.trim() ?: ""
-            return CastDevice(name, model, URL(URL(base), ctrl).toString(), location)
+            if (type.startsWith("urn:schemas-upnp-org:service:AVTransport") && avt == null) avt = URL(URL(base), ctrl).toString()
+            if (type.startsWith("urn:schemas-upnp-org:service:RenderingControl") && rc.isEmpty()) rc = URL(URL(base), ctrl).toString()
         }
-        return null
+        val name = doc.getElementsByTagName("friendlyName").item(0)?.textContent?.trim() ?: "未知设备"
+        val model = doc.getElementsByTagName("modelName").item(0)?.textContent?.trim() ?: ""
+        return avt?.let { CastDevice(name, model, it, location, rc) }
     }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-    private fun soap(d: CastDevice, action: String, args: String): String {
-        val body = """<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="$AVT"><InstanceID>0</InstanceID>$args</u:$action></s:Body></s:Envelope>"""
-        val c = URL(d.control).openConnection() as HttpURLConnection
+    private const val RC = "urn:schemas-upnp-org:service:RenderingControl:1"
+
+    private fun soap(d: CastDevice, action: String, args: String, service: String = AVT, control: String = d.control): String {
+        val body = """<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:$action xmlns:u="$service"><InstanceID>0</InstanceID>$args</u:$action></s:Body></s:Envelope>"""
+        val c = URL(control).openConnection() as HttpURLConnection
         c.connectTimeout = 4000; c.readTimeout = 6000; c.requestMethod = "POST"; c.doOutput = true
         c.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
-        c.setRequestProperty("SOAPACTION", "\"$AVT#$action\"")
+        c.setRequestProperty("SOAPACTION", "\"$service#$action\"")
         c.outputStream.use { it.write(body.toByteArray()) }
         val code = c.responseCode
         val resp = (if (code in 200..299) c.inputStream else c.errorStream)?.use { String(it.readBytes()) } ?: ""
@@ -88,12 +94,12 @@ object Dlna {
     }
 
     suspend fun play(d: CastDevice, url: String, title: String) = withContext(Dispatchers.IO) {
-        val mime = when {
-            Regex("\\.m3u8", RegexOption.IGNORE_CASE).containsMatchIn(url) -> "application/vnd.apple.mpegurl"
-            Regex("\\.mkv", RegexOption.IGNORE_CASE).containsMatchIn(url) -> "video/x-matroska"
-            else -> "video/mp4"
-        }
-        val didl = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>${esc(title)}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:$mime:*">${esc(url)}</res></item></DIDL-Lite>"""
+        val mime = mimeOf(url)
+        // 5.7.0：带上 DLNA 标记（OP=01 支持按字节拖动，FLAGS 表示流式播放）。没有这些，不少电视拖动进度时会从头重载，
+        // 或者按「下载播放」处理，开头缓冲很久、拖动后声音画面对不上
+        val flags = if (mime == "application/vnd.apple.mpegurl") "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01300000000000000000000000000000"
+            else "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+        val didl = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>${esc(title)}</dc:title><upnp:class>object.item.videoItem.movie</upnp:class><res protocolInfo="http-get:*:$mime:$flags">${esc(url)}</res></item></DIDL-Lite>"""
         runCatching { soap(d, "Stop", "") }
         soap(d, "SetAVTransportURI", "<CurrentURI>${esc(url)}</CurrentURI><CurrentURIMetaData>${esc(didl)}</CurrentURIMetaData>")
         soap(d, "Play", "<Speed>1</Speed>")
@@ -103,6 +109,41 @@ object Dlna {
     suspend fun pause(d: CastDevice) = withContext(Dispatchers.IO) { soap(d, "Pause", "") }
     suspend fun stop(d: CastDevice) = withContext(Dispatchers.IO) { runCatching { soap(d, "Stop", "") } }
     suspend fun seek(d: CastDevice, ms: Long) = withContext(Dispatchers.IO) { soap(d, "Seek", "<Unit>REL_TIME</Unit><Target>${hms(ms)}</Target>") }
+
+    fun mimeOf(url: String): String {
+        val u = url.substringBefore('?').lowercase()
+        return when {
+            u.endsWith(".m3u8") || u.contains("/m3u8") -> "application/vnd.apple.mpegurl"
+            u.endsWith(".mkv") -> "video/x-matroska"
+            u.endsWith(".flv") -> "video/x-flv"
+            u.endsWith(".webm") -> "video/webm"
+            u.endsWith(".ts") -> "video/mp2t"
+            u.endsWith(".avi") -> "video/x-msvideo"
+            u.endsWith(".mov") -> "video/quicktime"
+            else -> "video/mp4"
+        }
+    }
+
+    suspend fun state(d: CastDevice): CastState = withContext(Dispatchers.IO) {
+        val r = runCatching { soap(d, "GetTransportInfo", "") }.getOrNull() ?: return@withContext CastState.UNKNOWN
+        when (Regex("<CurrentTransportState>([^<]*)</CurrentTransportState>").find(r)?.groupValues?.get(1)?.trim()) {
+            "PLAYING" -> CastState.PLAYING
+            "PAUSED_PLAYBACK", "PAUSED_RECORDING" -> CastState.PAUSED
+            "STOPPED", "NO_MEDIA_PRESENT" -> CastState.STOPPED
+            "TRANSITIONING" -> CastState.LOADING
+            else -> CastState.UNKNOWN
+        }
+    }
+
+    /** 电视音量 0–100；设备没有 RenderingControl 返回 null */
+    suspend fun volume(d: CastDevice): Int? = withContext(Dispatchers.IO) {
+        if (d.render.isEmpty()) return@withContext null
+        runCatching { soap(d, "GetVolume", "<Channel>Master</Channel>", RC, d.render) }.getOrNull()
+            ?.let { Regex("<CurrentVolume>(\\d+)</CurrentVolume>").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+    }
+    suspend fun setVolume(d: CastDevice, v: Int) = withContext(Dispatchers.IO) {
+        if (d.render.isNotEmpty()) runCatching { soap(d, "SetVolume", "<Channel>Master</Channel><DesiredVolume>${v.coerceIn(0, 100)}</DesiredVolume>", RC, d.render) }
+    }
 
     /** (当前位置, 总时长) 毫秒 */
     suspend fun position(d: CastDevice): Pair<Long, Long>? = withContext(Dispatchers.IO) {
@@ -144,6 +185,8 @@ object LanServer {
     // ---------------------------------------------------------------- 投屏中转（在线视频）
     private class Relay(val url: String, val headers: Map<String, String>, val relaySegs: Boolean) {
         @Volatile var playlist: String? = null; @Volatile var time = 0L
+        /** 5.7.0：投屏去广告可以单独关（个别电视对不连续标记处理不好，去广告后反而音画不同步） */
+        var adFilter = true
     }
     private val relays = java.util.concurrent.ConcurrentHashMap<String, Relay>()
 
@@ -166,10 +209,10 @@ object LanServer {
      * 主列表直接选最高码率（电视自己选常常挑第一条也就是最低的）、去掉插播广告、相对地址改绝对地址；
      * relaySegs=true 或片源要求特殊请求头时，切片也经手机转发（电视连不上 CDN、证书不规范时也有用）。
      */
-    fun hlsUrl(ctx: Context, url: String, headers: Map<String, String>, relaySegs: Boolean): String {
+    fun hlsUrl(ctx: Context, url: String, headers: Map<String, String>, relaySegs: Boolean, adFilter: Boolean = true): String {
         val (ip, port) = ensureServer(ctx)
         val id = UUID.randomUUID().toString().take(8)
-        relays[id] = Relay(url, headers, relaySegs || headers.keys.any { !it.equals("User-Agent", true) })
+        relays[id] = Relay(url, headers, relaySegs || headers.keys.any { !it.equals("User-Agent", true) }).also { it.adFilter = adFilter }
         if (relays.size > 50) relays.keys.take(relays.size - 50).forEach { relays.remove(it) }
         return "http://$ip:$port/$token/h/$id/index.m3u8"
     }
@@ -196,23 +239,29 @@ object LanServer {
         r.playlist?.takeIf { System.currentTimeMillis() - r.time < 10 * 60_000 }?.let { return it }
         var url = r.url
         var text = fetchText(url, r.headers)
-        // 主列表：选带宽最高（同带宽选分辨率高）的子列表，最多跟两层
+        // 主列表：选分辨率最高（同分辨率选码率高）的子列表，最多跟两层。
+        // 5.7.0：音频单独成轨的，保留精简主列表（这一路视频 + 它的音轨），子列表也经手机转发去广告，避免电视没声音或音画错位
         repeat(2) {
             if (!text.contains("#EXT-X-STREAM-INF")) return@repeat
-            val lines = text.lines(); var best = -1L; var bestUrl: String? = null
-            lines.forEachIndexed { i, l ->
-                if (l.startsWith("#EXT-X-STREAM-INF")) {
-                    val bw = Regex("[^-]BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0
-                    val res = Regex("RESOLUTION=(\\d+)x(\\d+)").find(l)?.let { it.groupValues[1].toLong() * it.groupValues[2].toLong() } ?: 0
-                    val score = res * 1_000_000_000L + bw
-                    val next = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }
-                    if (next != null && score >= best) { best = score; bestUrl = com.ggaag.filmbox.player.HlsAdFilter.resolve(url, next.trim()) }
+            val v = com.ggaag.filmbox.player.HlsAdFilter.bestVariant(text, url) ?: return@repeat
+            if (v.master != null) {
+                val (ip, port) = lanIp()!! to server!!.localPort
+                fun sub(u: String): String { val sid = UUID.randomUUID().toString().take(8); relays[sid] = Relay(u, r.headers, r.relaySegs).also { it.adFilter = r.adFilter }; return "http://$ip:$port/$token/h/$sid/index.m3u8" }
+                val out = v.master.lines().joinToString("\n") { l ->
+                    when {
+                        l.isBlank() -> l
+                        l.startsWith("#EXT-X-MEDIA") -> Regex("URI=\"([^\"]+)\"").replace(l) { m -> "URI=\"" + sub(m.groupValues[1]) + "\"" }
+                        l.startsWith("#") -> l
+                        else -> sub(l.trim())
+                    }
                 }
+                r.playlist = out; r.time = System.currentTimeMillis()
+                return out
             }
-            url = bestUrl ?: return@repeat
+            url = v.url
             text = fetchText(url, r.headers)
         }
-        val filtered = if (com.ggaag.filmbox.data.Store.hlsAdFilter) runCatching { com.ggaag.filmbox.player.HlsAdFilter.filter(text, url)?.text }.getOrNull() else null
+        val filtered = if (r.adFilter && com.ggaag.filmbox.data.Store.hlsAdFilter) runCatching { com.ggaag.filmbox.player.HlsAdFilter.filter(text, url)?.text }.getOrNull() else null
         var out = filtered ?: com.ggaag.filmbox.player.HlsAdFilter.absolutize(text.replace("\r\n", "\n"), url)
         if (r.relaySegs) {
             val (ip, port) = lanIp()!! to server!!.localPort
@@ -250,6 +299,8 @@ object LanServer {
         com.ggaag.filmbox.data.Net.client.newCall(rb.build()).execute().use { resp ->
             val sb = StringBuilder("HTTP/1.1 ${resp.code} ${resp.message.ifBlank { "OK" }}\r\n")
             for (h in listOf("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")) resp.header(h)?.let { sb.append("$h: $it\r\n") }
+            if (resp.header("Accept-Ranges") == null && resp.header("Content-Length") != null) sb.append("Accept-Ranges: bytes\r\n")
+            sb.append("transferMode.dlna.org: Streaming\r\n")
             sb.append("Connection: close\r\n\r\n")
             out.write(sb.toString().toByteArray())
             if (!first.startsWith("HEAD")) resp.body?.byteStream()?.use { it.copyTo(out, 1 shl 16) }
@@ -277,7 +328,7 @@ object LanServer {
             val len = end - start + 1
             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(parts.last().substringAfterLast('.')) ?: "video/mp4"
             val head = if (range != null) "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/$size\r\n" else "HTTP/1.1 200 OK\r\n"
-            out.write((head + "Content-Type: $mime\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\ntransferMode.dlna.org: Streaming\r\nConnection: close\r\n\r\n").toByteArray())
+            out.write((head + "Content-Type: $mime\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\nConnection: close\r\n\r\n").toByteArray())
             if (first.startsWith("HEAD")) return@runCatching
             val input = if (uri.scheme == "file" || uri.scheme == null) File(uri.path!!).inputStream() else app.contentResolver.openInputStream(uri)!!
             input.use { inp ->

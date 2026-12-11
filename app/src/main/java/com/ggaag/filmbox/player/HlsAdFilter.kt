@@ -120,6 +120,33 @@ object HlsAdFilter {
 
     private val uriAttr = Regex("URI=\"([^\"]+)\"")
 
+    class Variant(val url: String, val master: String?)
+    /**
+     * 5.7.0 投屏用：主列表里挑分辨率最高（同分辨率挑码率最高）的一路。
+     * 这一路音频单独放在 #EXT-X-MEDIA:TYPE=AUDIO 里时，只给电视视频列表就没声音（或者电视自己拿别的音轨去对，音画错位），
+     * 这时返回只留这一路 + 它用到的音轨/字幕的精简主列表（地址都转成绝对地址），否则 master=null 直接给子列表。
+     */
+    fun bestVariant(master: String, base: String): Variant? {
+        val lines = master.removePrefix("\uFEFF").replace("\r\n", "\n").lines()
+        var best = -1L; var bestInf: String? = null; var bestUrl: String? = null
+        lines.forEachIndexed { i, l ->
+            if (!l.startsWith("#EXT-X-STREAM-INF")) return@forEachIndexed
+            val bw = Regex("[^-]BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+            val res = Regex("RESOLUTION=(\\d+)x(\\d+)").find(l)?.let { it.groupValues[1].toLong() * it.groupValues[2].toLong() } ?: 0
+            val score = res * 1_000_000_000L + bw
+            val next = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") } ?: return@forEachIndexed
+            if (score >= best) { best = score; bestInf = l.trim(); bestUrl = resolve(base, next.trim()) }
+        }
+        val inf = bestInf ?: return null; val url = bestUrl ?: return null
+        fun attr(l: String, k: String) = Regex("(?:^|[:,])$k=\"([^\"]*)\"").find(l)?.groupValues?.get(1)
+        val groups = listOf("AUDIO", "SUBTITLES").mapNotNull { k -> attr(inf, k)?.let { k to it } }
+        val media = lines.map { it.trim() }.filter { l -> l.startsWith("#EXT-X-MEDIA") && groups.any { (k, g) -> attr(l, "TYPE")?.equals(k) != false && attr(l, "GROUP-ID") == g } }
+        if (media.none { it.contains("TYPE=AUDIO") && it.contains("URI=") }) return Variant(url, null)
+        val head = lines.map { it.trim() }.filter { it.startsWith("#EXT-X-VERSION") || it.startsWith("#EXT-X-INDEPENDENT-SEGMENTS") }
+        val out = (listOf("#EXTM3U") + head + media.map { l -> uriAttr.replace(l) { m -> "URI=\"" + resolve(base, m.groupValues[1]) + "\"" } } + inf + url).joinToString("\n") + "\n"
+        return Variant(url, out)
+    }
+
     /** 切片和 KEY/MAP 地址都转成绝对地址（投屏时 m3u8 由手机转发，相对地址会指错） */
     fun absolutize(text: String, base: String): String {
         if (base.isBlank()) return text
@@ -180,12 +207,16 @@ object HlsAdFilter {
         if (bad.isEmpty()) return null
         val n = segs.count { key(it) in bad }
         if (n > segs.size * 0.3) return null
-        val sb = StringBuilder(); val pending = ArrayList<String>()
+        val sb = StringBuilder(); val pending = ArrayList<String>(); var cut = false; var seen = false
         for (raw in text.split('\n')) {
             val l = raw.trim(); if (l.isEmpty()) continue
             if (l.startsWith("#EXTINF") || l.startsWith("#EXT-X-BYTERANGE") || l.startsWith("#EXT-X-PROGRAM-DATE-TIME")) { pending += l; continue }
             if (l.startsWith("#")) { pending.forEach { sb.append(it).append('\n') }; pending.clear(); sb.append(l).append('\n'); continue }
-            if (key(l) in bad) { pending.clear(); continue }
+            if (key(l) in bad) { pending.clear(); cut = true; continue }
+            // 5.7.0：删掉切片的地方补 DISCONTINUITY。不补的话时间戳在这里跳一下，电视的解码器（以及部分手机硬解）
+            // 会按旧时间轴继续算，表现就是投屏后音画不同步、越播差得越多
+            if (cut && seen) sb.append(DISC).append('\n')
+            cut = false; seen = true
             pending.forEach { sb.append(it).append('\n') }; pending.clear(); sb.append(l).append('\n')
         }
         return sb.toString() to n
@@ -193,7 +224,7 @@ object HlsAdFilter {
 
     /** CUE-OUT…CUE-IN、SCTE-35、带广告关键字的切片 */
     private fun markers(text: String): Pair<String, Int>? {
-        val sb = StringBuilder(); val pending = ArrayList<String>(); var inBreak = false; var n = 0
+        val sb = StringBuilder(); val pending = ArrayList<String>(); var inBreak = false; var n = 0; var cut = false; var seen = false
         for (raw in text.split('\n')) {
             val l = raw.trim(); if (l.isEmpty()) continue
             if (l.startsWith("#EXT-X-CUE-OUT") && !l.startsWith("#EXT-X-CUE-OUT-CONT")) { pending.forEach { sb.append(it).append('\n') }; pending.clear(); inBreak = true; continue }
@@ -206,7 +237,9 @@ object HlsAdFilter {
                 continue
             }
             val adSig = pending.any { it.startsWith("#EXT-OATCLS-SCTE35") || it.startsWith("#EXT-X-CUE") }
-            if (inBreak || adSig || adUri.containsMatchIn(l.substringAfter("://").substringAfter('/')) || adDomains.any { l.contains(it, true) }) { pending.clear(); n++; continue }
+            if (inBreak || adSig || adUri.containsMatchIn(l.substringAfter("://").substringAfter('/')) || adDomains.any { l.contains(it, true) }) { pending.clear(); n++; cut = true; continue }
+            if (cut && seen) sb.append(DISC).append('\n')   // 5.7.0：同 minority，删除处补不连续标记
+            cut = false; seen = true
             pending.filter { !it.startsWith("#EXT-X-CUE") && !it.startsWith("#EXT-OATCLS") }.forEach { sb.append(it).append('\n') }; pending.clear(); sb.append(l).append('\n')
         }
         return if (n == 0) null else sb.toString() to n

@@ -486,6 +486,16 @@ internal fun PlayerActivity.waitSpecThenCast(d: CastDevice) {
             }
             Switch(relay, { relay = it; Store.castRelaySegments = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
         }
+        Spacer(Modifier.height(8.dp))
+        var adf by remember { mutableStateOf(Store.castAdFilter) }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.Card).clickable { adf = !adf; Store.castAdFilter = adf }.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("投屏时去广告", color = Color.White, fontSize = 14.sp)
+                Text("个别电视去广告后音画不同步，可以关掉试试；先点投屏页的「音画校正」", color = C.Dim, fontSize = 11.sp)
+            }
+            Switch(adf, { adf = it; Store.castAdFilter = it }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+        }
         Spacer(Modifier.height(12.dp))
         devices.forEach { d ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (castDevice.value?.control == d.control) C.Accent.copy(0.18f) else C.Card)

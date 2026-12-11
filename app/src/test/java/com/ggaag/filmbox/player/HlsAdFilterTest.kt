@@ -71,4 +71,42 @@ class HlsAdFilterTest {
         assertTrue(AdRules.forUrl("https://example.com/x.m3u8").isEmpty())
         l.flatMap { it.regex }.filter { it.contains("#EXT") }.forEach { Regex(it) }
     }
+
+    // 5.7.0：删掉中间切片的地方要有 DISCONTINUITY，否则时间戳跳变，电视投屏音画不同步
+    @Test fun minorityCutAddsDiscontinuity() {
+        val m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n" + segs(15, "6.000000", "https://cdn.a.com/v/main") +
+            segs(2, "6.000000", "https://cdn.a.com/v/adx", 50) + segs(15, "6.000000", "https://cdn.a.com/v/main", 15) + "#EXT-X-ENDLIST\n"
+        val r = HlsAdFilter.filter(m3u8, "https://cdn.a.com/v/index.m3u8")
+        assertNotNull(r); assertEquals(2, r!!.removed)
+        val lines = r.text.lines()
+        val i = lines.indexOfFirst { it.endsWith("main/seg15.ts") }
+        assertEquals("#EXT-X-DISCONTINUITY", lines[i - 2])
+        assertEquals(1, lines.count { it == "#EXT-X-DISCONTINUITY" })
+    }
+
+    @Test fun markerCutAddsDiscontinuity() {
+        val m3u8 = "#EXTM3U\n" + segs(6, "4.0", "https://c.com/v") + "#EXT-X-CUE-OUT:8\n" + segs(2, "4.0", "https://c.com/v", 40) +
+            "#EXT-X-CUE-IN\n" + segs(6, "4.0", "https://c.com/v", 6) + "#EXT-X-ENDLIST\n"
+        val r = HlsAdFilter.filter(m3u8, "https://c.com/v/index.m3u8")!!
+        val lines = r.text.lines()
+        val i = lines.indexOfFirst { it.endsWith("v/seg6.ts") }
+        assertEquals("#EXT-X-DISCONTINUITY", lines[i - 2])
+        assertFalse(r.text.contains("seg40"))
+    }
+
+    @Test fun bestVariantKeepsSeparateAudio() {
+        val master = "#EXTM3U\n#EXT-X-VERSION:6\n" +
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"中文\",DEFAULT=YES,URI=\"audio/zh.m3u8\"\n" +
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"other\",NAME=\"x\",URI=\"audio/x.m3u8\"\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,AUDIO=\"aac\"\nv720/index.m3u8\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO=\"aac\"\nv1080/index.m3u8\n"
+        val v = HlsAdFilter.bestVariant(master, "https://h.com/p/master.m3u8")!!
+        assertEquals("https://h.com/p/v1080/index.m3u8", v.url)
+        val m = v.master!!
+        assertTrue(m.contains("URI=\"https://h.com/p/audio/zh.m3u8\""))
+        assertFalse(m.contains("audio/x.m3u8")); assertFalse(m.contains("v720"))
+        val plain = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=640x360\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1280x720\nb.m3u8\n"
+        val p = HlsAdFilter.bestVariant(plain, "https://h.com/x/m.m3u8")!!
+        assertEquals("https://h.com/x/b.m3u8", p.url); assertNull(p.master)
+    }
 }
